@@ -1081,7 +1081,8 @@ export default function ZenClockApp() {
   const fastestLapId = laps.length > 1 ? laps.reduce((f, l) => (l.lapTimeMs < f.lapTimeMs ? l : f), laps[0])?.id : null;
   const slowestLapId = laps.length > 1 ? laps.reduce((s, l) => (l.lapTimeMs > s.lapTimeMs ? l : s), laps[0])?.id : null;
 
-  const activeSwatches = theme === 'light' ? PALETTES[palette].lightSwatches : PALETTES[palette].swatches;
+  const activePaletteTheme = PALETTES[palette] || PALETTES.midnight;
+  const activeSwatches = theme === 'light' ? activePaletteTheme.lightSwatches : activePaletteTheme.swatches;
   const canFinishEarly = isValidFocusCategory(timerMode) && (isTimerRunning || isTimerPaused) && elapsedFocusSec >= 5;
 
   return (
@@ -1162,11 +1163,11 @@ export default function ZenClockApp() {
                 <button
                   onClick={() => setIsPaletteMenuOpen((v) => !v)}
                   className="flex items-center space-x-1 sm:space-x-1.5 p-1.5 sm:py-1.5 sm:px-2.5 rounded-xl liquid-btn text-xs font-semibold"
-                  title="Switch Color Palette (6 Themes)"
+                  title={`Switch Color Palette (${PALETTE_LIST.length} Themes)`}
                   aria-label="Open palette switcher"
                 >
                   <Palette className="w-3.5 h-3.5 zc-text-secondary" />
-                  <span className="hidden 2xl:inline text-[11px] zc-text-primary">{PALETTES[palette].name}</span>
+                  <span className="hidden 2xl:inline text-[11px] zc-text-primary">{activePaletteTheme.name}</span>
                   <span
                     className="w-2.5 h-2.5 rounded-full border zc-divider shrink-0"
                     style={{ backgroundColor: activeSwatches.accent }}
@@ -1174,12 +1175,12 @@ export default function ZenClockApp() {
                 </button>
 
                 {isPaletteMenuOpen && (
-                  <div className="absolute right-0 top-full mt-2 w-64 rounded-2xl zc-modal p-2 shadow-2xl z-50">
-                    <div className="text-[10px] uppercase font-bold tracking-wider zc-text-muted px-2 py-1 flex items-center justify-between">
-                      <span>Color Palettes</span>
+                  <div className="absolute right-0 top-full mt-2 w-72 sm:w-80 max-w-[calc(100vw-1rem)] rounded-2xl zc-modal p-2 shadow-2xl z-50">
+                    <div className="text-[10px] uppercase font-bold tracking-wider zc-text-muted px-2 py-1.5 flex items-center justify-between border-b zc-divider mb-1">
+                      <span>Color Palettes ({PALETTE_LIST.length})</span>
                       <span>{theme === 'light' ? 'Light' : 'Dark'}</span>
                     </div>
-                    <div className="space-y-1">
+                    <div className="space-y-1 max-h-[380px] overflow-y-auto pr-0.5">
                       {PALETTE_LIST.map((p) => {
                         const sw = theme === 'light' ? p.lightSwatches : p.swatches;
                         return (
@@ -1190,21 +1191,34 @@ export default function ZenClockApp() {
                               setIsPaletteMenuOpen(false);
                             }}
                             className={cn(
-                              'w-full flex items-center justify-between p-2 rounded-xl text-left transition-all text-xs',
+                              'w-full flex items-center justify-between p-2 rounded-xl text-left transition-all text-xs gap-2',
                               palette === p.id ? 'zc-pill-active' : 'hover:bg-[var(--pill-hover)] zc-text-secondary'
                             )}
                           >
-                            <div className="flex items-center space-x-2">
-                              <span
-                                className="w-3.5 h-3.5 rounded-full border zc-divider shrink-0"
-                                style={{ backgroundColor: sw.accent }}
-                              />
-                              <div>
-                                <div className="font-semibold text-xs zc-text-primary">{p.name}</div>
-                                <div className="text-[9px] zc-text-muted">{p.subtitle}</div>
+                            <div className="flex items-center space-x-2.5 min-w-0">
+                              <div
+                                className="flex items-center -space-x-1 shrink-0 p-1 rounded-lg border zc-divider"
+                                style={{ backgroundColor: sw.bg }}
+                              >
+                                <span
+                                  className="w-2.5 h-2.5 rounded-full border zc-divider"
+                                  style={{ backgroundColor: sw.card }}
+                                />
+                                <span
+                                  className="w-2.5 h-2.5 rounded-full border zc-divider"
+                                  style={{ backgroundColor: sw.accent }}
+                                />
+                                <span
+                                  className="w-2.5 h-2.5 rounded-full border zc-divider"
+                                  style={{ backgroundColor: p.aquarium.waterline }}
+                                />
+                              </div>
+                              <div className="min-w-0">
+                                <div className="font-semibold text-xs zc-text-primary truncate">{p.name}</div>
+                                <div className="text-[9px] zc-text-muted truncate">{p.subtitle}</div>
                               </div>
                             </div>
-                            {palette === p.id && <Check className="w-3.5 h-3.5 zc-text-primary" />}
+                            {palette === p.id && <Check className="w-3.5 h-3.5 zc-text-primary shrink-0" />}
                           </button>
                         );
                       })}
@@ -1610,8 +1624,12 @@ export default function ZenClockApp() {
               </div>
             </div>
 
-            {/* Card 4: Interactive Three.js Digital Aquarium (Default) & 100-Entry Wisdom Feed (Flip Toggle) */}
-            <WisdomAquariumCard theme={theme} isMasterMuted={isMuted} />
+            {/* Card 4: Interactive 2D ASCII LED-Matrix Aquarium (Default) & 100-Entry Wisdom Feed (Flip Toggle) */}
+            <WisdomAquariumCard
+              theme={theme}
+              isMasterMuted={isMuted}
+              aquariumConfig={activePaletteTheme.aquarium}
+            />
           </div>
 
           {/* COLUMN 3 (Right on Desktop; 2-Column Bottom Row on Tablet): OBSERVATORY + CHRONOGRAPH */}
@@ -2120,18 +2138,18 @@ export default function ZenClockApp() {
                 </div>
               </div>
 
-              {/* Section 1: 6 Coordinated Color Palettes */}
+              {/* Section 1: 18 Coordinated Color Palettes */}
               <div className="space-y-2">
                 <div className="flex items-center justify-between text-xs font-semibold zc-text-secondary">
                   <span className="flex items-center space-x-1.5">
                     <Palette className="w-3.5 h-3.5" />
-                    <span>Color Palette (6 Themes)</span>
+                    <span>Color Palette ({PALETTE_LIST.length} Themes)</span>
                   </span>
                   <span className="text-[10px] zc-text-muted font-mono">
                     {theme === 'light' ? 'Daylight Tokens' : 'Dark Tokens'}
                   </span>
                 </div>
-                <div className="grid grid-cols-2 gap-2">
+                <div className="grid grid-cols-2 gap-2 max-h-[300px] overflow-y-auto pr-1">
                   {PALETTE_LIST.map((p) => {
                     const isCurrent = palette === p.id;
                     const sw = theme === 'light' ? p.lightSwatches : p.swatches;
@@ -2140,20 +2158,31 @@ export default function ZenClockApp() {
                         key={p.id}
                         onClick={() => changePalette(p.id)}
                         className={cn(
-                          'p-3 rounded-2xl text-left transition-all border flex flex-col justify-between space-y-2',
+                          'p-2.5 rounded-2xl text-left transition-all border flex flex-col justify-between space-y-1.5',
                           isCurrent ? 'zc-pill-active' : 'zc-inset hover:border-[var(--glass-card-hover)]'
                         )}
                       >
-                        <div className="flex items-center justify-between w-full">
-                          <span className="text-xs font-bold zc-text-primary">{p.name}</span>
-                          {isCurrent && <Check className="w-3.5 h-3.5 zc-text-primary" />}
+                        <div className="flex items-center justify-between w-full gap-1">
+                          <span className="text-xs font-bold zc-text-primary truncate">{p.name}</span>
+                          {isCurrent && <Check className="w-3.5 h-3.5 zc-text-primary shrink-0" />}
                         </div>
                         <span className="text-[10px] zc-text-muted line-clamp-1">{p.subtitle}</span>
-                        <div className="flex items-center space-x-1.5 pt-0.5">
-                          <span className="w-3.5 h-3.5 rounded-full border zc-divider" style={{ backgroundColor: sw.bg }} />
-                          <span className="w-3.5 h-3.5 rounded-full border zc-divider" style={{ backgroundColor: sw.card }} />
-                          <span className="w-3.5 h-3.5 rounded-full border zc-divider" style={{ backgroundColor: sw.border }} />
-                          <span className="w-3.5 h-3.5 rounded-full border zc-divider" style={{ backgroundColor: sw.accent }} />
+                        <div className="flex items-center justify-between pt-0.5 gap-1">
+                          <div className="flex items-center space-x-1">
+                            <span className="w-3 h-3 rounded-full border zc-divider" style={{ backgroundColor: sw.bg }} />
+                            <span className="w-3 h-3 rounded-full border zc-divider" style={{ backgroundColor: sw.card }} />
+                            <span className="w-3 h-3 rounded-full border zc-divider" style={{ backgroundColor: sw.border }} />
+                            <span className="w-3 h-3 rounded-full border zc-divider" style={{ backgroundColor: sw.accent }} />
+                          </div>
+                          <div
+                            className="flex items-center space-x-0.5 px-1.5 py-0.5 rounded-md border zc-divider"
+                            style={{ backgroundColor: p.aquarium.matrixBg }}
+                            title="LED Aquarium Matrix Swatch"
+                          >
+                            <span className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: p.aquarium.waterline }} />
+                            <span className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: p.aquarium.sharkTop }} />
+                            <span className="w-1.5 h-1.5 rounded-full" style={{ backgroundColor: p.aquarium.clownPrimary }} />
+                          </div>
                         </div>
                       </button>
                     );

@@ -65,7 +65,7 @@ ZenClock is structured into cohesive, concurrently active modules:
 | Module | Core Capabilities | Highlights |
 | :--- | :--- | :--- |
 | **⏳ Master Focus Suite** | Custom countdown, Pomodoro (25m), Deep Work (50m), Short Break (5m), Long Break (15m) | 4 switchable layouts (Zen, Studio, Cyber, Spatial), 7 quick add presets, 4-stage cycle dots |
-| **🐠 Pixel Aquarium & Wisdom Feed** | Interactive Three.js pixel aquarium by default with flip toggle to 100 book-inspired wisdom entries | Autonomous wandering fish, click/tap-to-feed ripples, optional water audio, prev/next/random/60s wisdom controls |
+| **🐠 LED Pixel Aquarium & Wisdom Feed** | Pure 2D ASCII LED-matrix aquarium by default with flip toggle to 100 book-inspired wisdom entries | Monospace character-grid fish (shark, angelfish, clownfish, tang, minnows), slow calm territorial drifting, click/tap-to-feed ripples, optional water audio, prev/next/random/60s wisdom controls |
 | **📊 Real Focus Analytics** | Tracks genuinely completed focus sessions, daily/7-day totals, streaks, and session history | Zero fabricated data, clean empty state for new users, `localStorage` persistence (`zenclock_analytics_v1`) |
 | **🕰️ Live Observatory** | Synchronized analog timepiece with continuous SVG clockface | Smooth continuous sweep second hand, 12H/24H toggle, date window, IANA timezone |
 | **⏱️ Chronograph & Laps** | Millisecond-precision split stopwatch | Infinite lap list, fastest (green) / slowest (red) split tagging, 1-click clipboard copy |
@@ -73,10 +73,11 @@ ZenClock is structured into cohesive, concurrently active modules:
 
 ---
 
-## 🎨 6 Professionally Designed Neutral Palettes
+## 🎨 18 Professionally Designed Dark & Light Palettes
 
-ZenClock features a complete design-token architecture with 6 coordinated neutral palettes:
+ZenClock features a complete design-token architecture with **18 coordinated Dark & Light palettes**, each adapting UI surfaces, borders, text, buttons, Three.js background particles, and the 2D LED-matrix aquarium palette:
 
+### Core Neutral Palettes
 1. **Midnight (Default):** Deep Obsidian Black (`#060709`), rich graphite panels, hairline slate borders, and luminescent platinum text.
 2. **Silver:** Luminous cool grey (`#0a0c10`) with frosted glass, polished platinum accents, and graphite typography.
 3. **Carbon:** Matte charcoal (`#09090b`) textures with brushed steel borders and sharp titanium highlights.
@@ -84,8 +85,22 @@ ZenClock features a complete design-token architecture with 6 coordinated neutra
 5. **Sage:** Earthy slate grey (`#080c0a`) infused with whisper-quiet eucalyptus and matcha green accents.
 6. **Arctic:** Glacial frost white (`#06090e`) with sub-zero steel grey sheens and crisp diamond highlights.
 
+### Retro Display, Neon & Botanical Palettes
+7. **OLED Black:** True zero-emission `#000000` black with high-contrast LED phosphor accents.
+8. **Monochrome:** Crisp e-ink grayscale & pure high-contrast monochrome LEDs.
+9. **Terminal Green:** Classic VT-100 phosphor green CRT display (`#22ff66`) & botanical mint Light mode.
+10. **Amber CRT:** Vintage P3 amber terminal phosphor (`#ffb000`) & warm parchment Light mode.
+11. **Retro Arcade:** Classic 8-bit cabinet dark navy with vibrant magenta & cyan LEDs.
+12. **Cyber Cyan:** Electric cybernetic cyan (`#22d3ee`) Matrix glass & crisp ice-blue Light mode.
+13. **Ocean Teal:** Deep abyssal teal & aqua bioluminescence.
+14. **Sunset:** Warm twilight coral, dusk plum & golden horizon LEDs.
+15. **Cherry:** Rich burgundy velvet & sakura blossom accents.
+16. **Forest:** Deep evergreen canopy with mossy emerald LED lighting.
+17. **Lavender:** Twilight violet & amethyst glow.
+18. **Solarized:** Precision Solarized Base03 Dark & Base3 Light contrast palette.
+
 > [!TIP]
-> Switch palettes on the fly via the **Palette dropdown** in the header or in the **Theme & Preferences** modal. Selected palettes are persisted in `localStorage` and smoothly adjust the Three.js 3D particles, orbital rings, and ambient lighting in real time.
+> Switch palettes on the fly via the **Palette dropdown** (with live UI + LED swatch previews) or in **Theme & Preferences**. Selections persist in `localStorage` and update both Dark and Light tokens, Three.js ambient geometry, and the ASCII LED Aquarium in real time.
 
 ---
 
@@ -194,14 +209,14 @@ ZenClock/
 │   │   ├── layout.tsx          # Root HTML metadata
 │   │   └── page.tsx            # Full Next.js single-page application
 │   ├── components/
-│   │   ├── DigitalAquarium.tsx # Interactive Three.js pixel aquarium with feeding physics
+│   │   ├── DigitalAquarium.tsx # Pure 2D ASCII LED-matrix aquarium with calm fish & tap-to-feed
 │   │   ├── FocusAnalyticsCard.tsx # Real telemetry charts & session history modal
 │   │   └── WisdomAquariumCard.tsx # Aquarium / 100-entry Wisdom Feed flip card
 │   └── lib/
 │       ├── analytics.ts        # LocalStorage session persistence & telemetry computation
 │       ├── audio.ts            # Web Audio + HTML5 audio engine + ambient water audio
 │       ├── constants.ts        # Presets, design styles, and 12 sound definitions
-│       ├── palettes.ts         # 6 Dark + Light neutral palettes & Three.js configs
+│       ├── palettes.ts         # 18 Dark + Light palettes, LED aquarium tokens & Three.js configs
 │       ├── types.ts            # TypeScript interfaces
 │       ├── utils.ts            # Bangla/Hijri algorithms & formatters
 │       └── wisdom.ts           # 100 original book-inspired wisdom entries

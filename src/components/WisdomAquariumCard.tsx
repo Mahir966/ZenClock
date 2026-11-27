@@ -15,14 +15,20 @@ import {
 } from 'lucide-react';
 import { WISDOM_ENTRIES } from '@/lib/wisdom';
 import { setAquariumAmbientAudio, stopAquariumAmbientAudio } from '@/lib/audio';
+import type { AquariumLedConfig } from '@/lib/types';
 import DigitalAquarium from './DigitalAquarium';
 
 interface WisdomAquariumCardProps {
   theme: 'dark' | 'light';
   isMasterMuted: boolean;
+  aquariumConfig: AquariumLedConfig;
 }
 
-export function WisdomAquariumCard({ theme, isMasterMuted }: WisdomAquariumCardProps) {
+export function WisdomAquariumCard({
+  theme,
+  isMasterMuted,
+  aquariumConfig,
+}: WisdomAquariumCardProps) {
   // Default view on website startup MUST be the interactive Digital Aquarium
   const [viewMode, setViewMode] = useState<'aquarium' | 'wisdom'>('aquarium');
   const [ambientOn, setAmbientOn] = useState(false);
@@ -101,12 +107,12 @@ export function WisdomAquariumCard({ theme, isMasterMuted }: WisdomAquariumCardP
       <div className="flex items-center justify-between pb-2 border-b zc-divider shrink-0 gap-2">
         <div className="flex items-center space-x-1.5 min-w-0">
           {viewMode === 'aquarium' ? (
-            <Fish className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
+            <Fish className="w-3.5 h-3.5 shrink-0" style={{ color: aquariumConfig.waterline }} />
           ) : (
             <Quote className="w-3.5 h-3.5 zc-text-secondary shrink-0" />
           )}
           <span className="text-xs font-bold zc-text-primary tracking-wide truncate">
-            {viewMode === 'aquarium' ? 'Pixel Aquarium' : 'Wisdom Feed'}
+            {viewMode === 'aquarium' ? 'LED Pixel Aquarium' : 'Wisdom Feed'}
           </span>
           {viewMode === 'aquarium' && foodEatenCount > 0 && (
             <span className="hidden sm:inline-block text-[10px] font-mono px-1.5 py-0.5 rounded zc-badge tabular">
@@ -120,7 +126,7 @@ export function WisdomAquariumCard({ theme, isMasterMuted }: WisdomAquariumCardP
             <button
               onClick={toggleAmbientSound}
               className={`p-1.5 rounded-lg zc-pill flex items-center space-x-1 text-[10px] font-mono ${
-                ambientOn && !isMasterMuted ? 'zc-pill-active text-cyan-400' : ''
+                ambientOn && !isMasterMuted ? 'zc-pill-active' : ''
               }`}
               title={
                 isMasterMuted
@@ -132,7 +138,7 @@ export function WisdomAquariumCard({ theme, isMasterMuted }: WisdomAquariumCardP
               aria-label="Toggle optional aquarium ambient water sound"
             >
               {ambientOn && !isMasterMuted ? (
-                <Volume2 className="w-3.5 h-3.5 text-cyan-400" />
+                <Volume2 className="w-3.5 h-3.5" style={{ color: aquariumConfig.waterline }} />
               ) : (
                 <VolumeX className="w-3.5 h-3.5" />
               )}
@@ -192,15 +198,16 @@ export function WisdomAquariumCard({ theme, isMasterMuted }: WisdomAquariumCardP
 
       {/* Main Content Area with Smooth Flip/Transition */}
       {viewMode === 'aquarium' ? (
-        <div className="flex-1 my-2 flex flex-col min-h-[155px]">
+        <div className="flex-1 my-2 flex flex-col min-h-[155px] relative z-10">
           <DigitalAquarium
             theme={theme}
             isAmbientAudioOn={ambientOn}
+            aquariumConfig={aquariumConfig}
             onFoodEaten={() => setFoodEatenCount((c) => c + 1)}
           />
         </div>
       ) : (
-        <div className="flex-1 flex flex-col justify-between py-2 min-h-[155px]">
+        <div className="flex-1 flex flex-col justify-between py-2 min-h-[155px] relative z-10">
           <div className="flex items-center justify-between">
             <span className="text-[10px] font-mono uppercase tracking-wider px-2 py-0.5 rounded-full zc-badge">
               {currentWisdom.category}

@@ -13,7 +13,7 @@ export const viewport: Viewport = {
 export const metadata: Metadata = {
   title: 'ZenClock — Interactive Focus Aquarium, Timer & Observatory',
   description:
-    'Production-grade focus suite engineered with Liquid Glass design, Three.js interactive aquarium, real focus analytics, 100 book-inspired wisdom entries, analog clock, and IP-based weather.',
+    'Production-grade focus suite engineered with Liquid Glass design, 2D ASCII LED-matrix interactive aquarium, 18 dark & light color palettes, real focus analytics, 100 book-inspired wisdom entries, analog clock, and IP-based weather.',
   keywords: ['timer', 'pomodoro', 'stopwatch', 'focus analytics', 'aquarium', 'analog clock', 'zenclock'],
   authors: [{ name: 'Mahir Ahmed', url: 'https://mahir966.github.io/ME/' }],
 };

@@ -1,6 +1,44 @@
 export type ThemeMode = 'dark' | 'light';
 
-export type PaletteId = 'midnight' | 'silver' | 'carbon' | 'warm-sand' | 'sage' | 'arctic';
+export type PaletteId =
+  | 'midnight'
+  | 'silver'
+  | 'carbon'
+  | 'warm-sand'
+  | 'sage'
+  | 'arctic'
+  | 'oled-black'
+  | 'monochrome'
+  | 'terminal-green'
+  | 'amber-crt'
+  | 'retro-arcade'
+  | 'cyber-cyan'
+  | 'ocean-teal'
+  | 'sunset'
+  | 'cherry'
+  | 'forest'
+  | 'lavender'
+  | 'solarized';
+
+export interface AquariumLedConfig {
+  matrixBg: string;
+  matrixBezelBorder: string;
+  unlitCell: string;
+  waterline: string;
+  substrate: string;
+  plantColors: [string, string];
+  bubbleColor: string;
+  foodColor: string;
+  sharkTop: string;
+  sharkBelly: string;
+  sharkEye: string;
+  angelBody: string;
+  angelFin: string;
+  clownPrimary: string;
+  clownStripe: string;
+  schoolColors: [string, string];
+  glowBlur: number;
+}
 
 export type DesignStyle = 'zen' | 'studio' | 'cyber' | 'spatial';
 

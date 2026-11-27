@@ -1,1057 +1,990 @@
 'use client';
 
-import React, { useEffect, useRef, useState } from 'react';
-import * as THREE from 'three';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import type { AquariumLedConfig } from '@/lib/types';
 import { playAquariumFeedPlop } from '@/lib/audio';
 
 interface DigitalAquariumProps {
   theme: 'dark' | 'light';
   isAmbientAudioOn: boolean;
+  aquariumConfig: AquariumLedConfig;
   onFoodDropped?: () => void;
   onFoodEaten?: () => void;
 }
 
-interface VoxelDef {
-  x: number;
-  y: number;
-  z?: number;
-  color: string;
+type ColorRole = 'primary' | 'secondary' | 'eye' | 'fin' | 'belly';
+
+interface AsciiSprite {
+  chars: string[];
+  roles: string[]; // '1'=primary, '2'=secondary/belly, '3'=eye, '4'=fin, ' '=transparent
 }
 
-interface FishTemplate {
-  name: string;
-  body: VoxelDef[];
-  tail: VoxelDef[];
-  fin?: VoxelDef[];
-  scale: number;
-  baseSpeed: number;
-  maxSpeed: number;
-  turnRate: number;
-  preferredY: number;
-  personalSpace: number;
+interface FishSpec {
+  id: string;
+  species: 'shark' | 'angel' | 'clown' | 'tang' | 'minnow';
+  rightSprite: AsciiSprite;
+  leftSprite: AsciiSprite;
+  width: number;
+  height: number;
+  homeXNorm: number;
+  homeYNorm: number;
+  zoneRadiusXNorm: number;
+  zoneRadiusYNorm: number;
+  driftSpeed: number; // cells per second (calm)
+  feedSpeed: number;  // cells per second when moving toward food
+  zOrder: number;
 }
 
-interface FishEntity {
-  group: THREE.Group;
-  tailGroup: THREE.Group;
-  finGroup?: THREE.Group;
-  template: FishTemplate;
-  pos: THREE.Vector3;
-  vel: THREE.Vector3;
-  yaw: number;
-  targetYaw: number;
-  pitch: number;
-  roll: number;
-  speedMultiplier: number;
-  targetSpeedMult: number;
-  wanderTimer: number;
-  wanderTarget: THREE.Vector3;
-  idleTimer: number;
-  isIdling: boolean;
-  tailPhase: number;
-  hungerCooldown: number;
+interface FishState {
+  spec: FishSpec;
+  x: number;        // float col (drawn rounded to integer grid)
+  y: number;        // float row (drawn rounded to integer grid)
+  targetX: number;
+  targetY: number;
+  facingRight: boolean;
+  isPaused: boolean;
+  phaseTimer: number;
+  stepSpeed: number;
+  bobPhase: number;
   reactionDelay: number;
-  focusedPelletId: number | null;
+  feedCooldown: number;
+}
+
+interface Bubble {
+  col: number;
+  row: number;      // float row rising calmly
+  speed: number;    // rows/sec
+  wobblePhase: number;
 }
 
 interface FoodPellet {
   id: number;
-  mesh: THREE.Mesh;
-  pos: THREE.Vector3;
-  velY: number;
-  swayPhase: number;
-  swayAmp: number;
+  col: number;
+  row: number;
+  vx: number;
+  sinkSpeed: number;
   age: number;
-  groundedAge: number;
-  consumed: boolean;
+  eaten: boolean;
 }
 
-interface ParticleFx {
-  mesh: THREE.Mesh;
-  vel: THREE.Vector3;
-  life: number;
-  maxLife: number;
-  isBubble: boolean;
-  wobblePhase: number;
+interface WaterRipple {
+  col: number;
+  age: number;
+  maxAge: number;
 }
 
-interface SurfaceRipple {
-  mesh: THREE.Mesh;
-  life: number;
-  maxLife: number;
+interface PlantCluster {
+  baseCol: number;
+  height: number;
+  phase: number;
+  colorIdx: 0 | 1;
 }
 
-interface KelpStrand {
-  segments: THREE.Mesh[];
-  baseX: number;
-  baseY: number;
-  baseZ: number;
-  phaseOffset: number;
-  freq: number;
-  amp: number;
+interface GridCell {
+  char: string;
+  color: string;
+  alpha: number;
+  glow: number;
 }
 
-// Crisp Pixel-Inspired Voxel Fish Designs matching attached video aesthetic
-const FISH_TEMPLATES: FishTemplate[] = [
+const CHAR_FLIP_MAP: Record<string, string> = {
+  '/': '\\',
+  '\\': '/',
+  '<': '>',
+  '>': '<',
+  '(': ')',
+  ')': '(',
+  '[': ']',
+  ']': '[',
+  '{': '}',
+  '}': '{',
+};
+
+function flipAsciiLine(line: string): string {
+  return line
+    .split('')
+    .reverse()
+    .map((ch) => CHAR_FLIP_MAP[ch] ?? ch)
+    .join('');
+}
+
+function flipSprite(sprite: AsciiSprite): AsciiSprite {
+  return {
+    chars: sprite.chars.map(flipAsciiLine),
+    roles: sprite.roles.map((r) => r.split('').reverse().join('')),
+  };
+}
+
+/**
+ * Recognizable multi-line & single-line ASCII fish sprites aligned on a strict monospace grid.
+ * Roles: '1'=primary, '2'=stripe/belly, '3'=eye, '4'=fin/tail accent.
+ */
+const SHARK_LEFT: AsciiSprite = {
+  chars: [
+    '        _/|        ',
+    '       /  |      /|',
+    "  .---/   '-----/| ",
+    ' <  @    >>>  ===< ',
+    '  \\_v^v____  ___\\| ',
+    '       \\_/ \\/    \\|',
+  ],
+  roles: [
+    '        111        ',
+    '       1  1      11',
+    '  11111   11111111 ',
+    ' 1  3    444  1111 ',
+    '  222222222  22211 ',
+    '       222 22    11',
+  ],
+};
+
+const SHARK_RIGHT: AsciiSprite = {
+  chars: [
+    '        |\\         ',
+    '|\\      | \\        ',
+    " |\\-----'  \\----.  ",
+    ' >===  <<<    @  > ',
+    ' |/___  ____v^v_/  ',
+    '|/    \\/ \\_/       ',
+  ],
+  roles: [
+    '        11         ',
+    '11      1 1        ',
+    ' 11111111  11111   ',
+    ' 1111  444    3  1 ',
+    ' 11222  222222222  ',
+    '11    22 222       ',
+  ],
+};
+
+const ANGEL_RIGHT: AsciiSprite = {
+  chars: [
+    '   _/|  ',
+    '\\ / |.  ',
+    ' >==@ > ',
+    "/ \\ |'  ",
+    '   \\|   ',
+  ],
+  roles: [
+    '   444  ',
+    '4 1 11  ',
+    ' 4223 1 ',
+    '4 1 11  ',
+    '   44   ',
+  ],
+};
+
+const CLOWN_RIGHT: AsciiSprite = {
+  chars: [
+    '  ,||--. ',
+    '>< || o)>',
+    "  '||--' ",
+  ],
+  roles: [
+    '  122111 ',
+    '41 22 134',
+    '  122111 ',
+  ],
+};
+
+const TANG_RIGHT: AsciiSprite = {
+  chars: [
+    ' ,--. ',
+    '>< o)>',
+    " '--' ",
+  ],
+  roles: [
+    ' 1111 ',
+    '41 341',
+    ' 1111 ',
+  ],
+};
+
+const MINNOW_RIGHT: AsciiSprite = {
+  chars: ['><((o>'],
+  roles: ['411131'],
+};
+
+const FISH_SPECS: FishSpec[] = [
   {
-    name: 'Azure Tang',
-    scale: 0.145,
-    baseSpeed: 1.05,
-    maxSpeed: 2.35,
-    turnRate: 2.8,
-    preferredY: 0.15,
-    personalSpace: 1.05,
-    body: [
-      { x: 2, y: 0, color: '#38bdf8' },
-      { x: 1, y: 1, color: '#2563eb' },
-      { x: 1, y: 0, color: '#0f172a' }, // pixel eye
-      { x: 1, y: -1, color: '#38bdf8' },
-      { x: 0, y: 1.5, color: '#1d4ed8' },
-      { x: 0, y: 1, color: '#3b82f6' },
-      { x: 0, y: 0, color: '#60a5fa' },
-      { x: 0, y: -1, color: '#38bdf8' },
-      { x: -1, y: 1, color: '#2563eb' },
-      { x: -1, y: 0, color: '#3b82f6' },
-      { x: -1, y: -1, color: '#0ea5e9' },
-      { x: -2, y: 0, color: '#1d4ed8' },
-    ],
-    tail: [
-      { x: -3, y: 1, color: '#facc15' },
-      { x: -3, y: 0, color: '#eab308' },
-      { x: -3, y: -1, color: '#facc15' },
-      { x: -4, y: 1.2, color: '#fde047' },
-      { x: -4, y: -1.2, color: '#fde047' },
-    ],
-    fin: [{ x: 0, y: -1.6, z: 0.3, color: '#facc15' }],
+    id: 'shark-hero',
+    species: 'shark',
+    leftSprite: SHARK_LEFT,
+    rightSprite: SHARK_RIGHT,
+    width: 19,
+    height: 6,
+    homeXNorm: 0.54,
+    homeYNorm: 0.50,
+    zoneRadiusXNorm: 0.16,
+    zoneRadiusYNorm: 0.06,
+    driftSpeed: 0.9,
+    feedSpeed: 1.75,
+    zOrder: 3,
   },
   {
-    name: 'Solar Clownfish',
-    scale: 0.12,
-    baseSpeed: 1.35,
-    maxSpeed: 2.75,
-    turnRate: 3.6,
-    preferredY: -0.25,
-    personalSpace: 0.85,
-    body: [
-      { x: 2, y: 0, color: '#f97316' },
-      { x: 1, y: 1, color: '#fb923c' },
-      { x: 1, y: 0, color: '#111827' }, // eye
-      { x: 1, y: -1, color: '#ea580c' },
-      { x: 0, y: 1, color: '#fff7ed' }, // white stripe
-      { x: 0, y: 0, color: '#f8fafc' },
-      { x: 0, y: -1, color: '#fff7ed' },
-      { x: -1, y: 1, color: '#f97316' },
-      { x: -1, y: 0, color: '#fbbf24' },
-      { x: -1, y: -1, color: '#ea580c' },
-    ],
-    tail: [
-      { x: -2, y: 0.8, color: '#fb923c' },
-      { x: -2, y: 0, color: '#f97316' },
-      { x: -2, y: -0.8, color: '#fb923c' },
-    ],
+    id: 'angel-left',
+    species: 'angel',
+    leftSprite: flipSprite(ANGEL_RIGHT),
+    rightSprite: ANGEL_RIGHT,
+    width: 8,
+    height: 5,
+    homeXNorm: 0.21,
+    homeYNorm: 0.26,
+    zoneRadiusXNorm: 0.09,
+    zoneRadiusYNorm: 0.07,
+    driftSpeed: 0.7,
+    feedSpeed: 1.55,
+    zOrder: 2,
   },
   {
-    name: 'Mint Chromis',
-    scale: 0.108,
-    baseSpeed: 1.55,
-    maxSpeed: 3.05,
-    turnRate: 4.1,
-    preferredY: 0.6,
-    personalSpace: 0.78,
-    body: [
-      { x: 2, y: 0, color: '#6ee7b7' },
-      { x: 1, y: 1, color: '#34d399' },
-      { x: 1, y: 0, color: '#064e3b' },
-      { x: 1, y: -1, color: '#6ee7b7' },
-      { x: 0, y: 1, color: '#10b981' },
-      { x: 0, y: 0, color: '#a7f3d0' },
-      { x: 0, y: -1, color: '#34d399' },
-      { x: -1, y: 0, color: '#10b981' },
-    ],
-    tail: [
-      { x: -2, y: 0.9, color: '#a3e635' },
-      { x: -2, y: -0.9, color: '#a3e635' },
-    ],
+    id: 'clown-right',
+    species: 'clown',
+    leftSprite: flipSprite(CLOWN_RIGHT),
+    rightSprite: CLOWN_RIGHT,
+    width: 9,
+    height: 3,
+    homeXNorm: 0.78,
+    homeYNorm: 0.74,
+    zoneRadiusXNorm: 0.10,
+    zoneRadiusYNorm: 0.07,
+    driftSpeed: 0.65,
+    feedSpeed: 1.5,
+    zOrder: 4,
   },
   {
-    name: 'Sunfire Goldfish',
-    scale: 0.125,
-    baseSpeed: 1.18,
-    maxSpeed: 2.55,
-    turnRate: 3.2,
-    preferredY: -0.45,
-    personalSpace: 0.9,
-    body: [
-      { x: 2, y: 0, color: '#fbbf24' },
-      { x: 1, y: 1, color: '#f59e0b' },
-      { x: 1, y: 0, color: '#0f172a' },
-      { x: 1, y: -1, color: '#fde047' },
-      { x: 0, y: 1.2, color: '#f59e0b' },
-      { x: 0, y: 0, color: '#fef08a' },
-      { x: 0, y: -1, color: '#fbbf24' },
-      { x: -1, y: 0, color: '#f59e0b' },
-    ],
-    tail: [
-      { x: -2, y: 0.9, color: '#fde047' },
-      { x: -2, y: 0, color: '#fbbf24' },
-      { x: -2, y: -0.9, color: '#fde047' },
-      { x: -3, y: 1.1, color: '#fef9c3' },
-      { x: -3, y: -1.1, color: '#fef9c3' },
-    ],
+    id: 'tang-reef',
+    species: 'tang',
+    leftSprite: flipSprite(TANG_RIGHT),
+    rightSprite: TANG_RIGHT,
+    width: 6,
+    height: 3,
+    homeXNorm: 0.22,
+    homeYNorm: 0.72,
+    zoneRadiusXNorm: 0.09,
+    zoneRadiusYNorm: 0.07,
+    driftSpeed: 0.68,
+    feedSpeed: 1.55,
+    zOrder: 4,
   },
   {
-    name: 'Coral Guppy',
-    scale: 0.095,
-    baseSpeed: 1.65,
-    maxSpeed: 3.2,
-    turnRate: 4.3,
-    preferredY: 0.45,
-    personalSpace: 0.72,
-    body: [
-      { x: 1.5, y: 0, color: '#fda4af' },
-      { x: 0.5, y: 0.8, color: '#fb7185' },
-      { x: 0.5, y: 0, color: '#111827' },
-      { x: 0.5, y: -0.8, color: '#fda4af' },
-      { x: -0.5, y: 0, color: '#f43f5e' },
-    ],
-    tail: [
-      { x: -1.5, y: 0.7, color: '#fdba74' },
-      { x: -1.5, y: 0, color: '#fb7185' },
-      { x: -1.5, y: -0.7, color: '#fdba74' },
-    ],
+    id: 'minnow-upper-1',
+    species: 'minnow',
+    leftSprite: flipSprite(MINNOW_RIGHT),
+    rightSprite: MINNOW_RIGHT,
+    width: 6,
+    height: 1,
+    homeXNorm: 0.78,
+    homeYNorm: 0.17,
+    zoneRadiusXNorm: 0.10,
+    zoneRadiusYNorm: 0.05,
+    driftSpeed: 0.85,
+    feedSpeed: 1.8,
+    zOrder: 1,
   },
   {
-    name: 'Cyan Neon Tetra',
-    scale: 0.1,
-    baseSpeed: 1.32,
-    maxSpeed: 2.8,
-    turnRate: 3.5,
-    preferredY: -0.05,
-    personalSpace: 0.8,
-    body: [
-      { x: 2, y: 0, color: '#e0f2fe' },
-      { x: 1, y: 0.7, color: '#22d3ee' },
-      { x: 1, y: 0, color: '#0f172a' },
-      { x: 1, y: -0.7, color: '#f1f5f9' },
-      { x: 0, y: 0.7, color: '#06b6d4' },
-      { x: 0, y: 0, color: '#67e8f9' },
-      { x: 0, y: -0.7, color: '#bae6fd' },
-      { x: -1, y: 0, color: '#38bdf8' },
-    ],
-    tail: [
-      { x: -2, y: 0.6, color: '#a5f3fc' },
-      { x: -2, y: -0.6, color: '#a5f3fc' },
-    ],
+    id: 'minnow-upper-2',
+    species: 'minnow',
+    leftSprite: flipSprite(MINNOW_RIGHT),
+    rightSprite: MINNOW_RIGHT,
+    width: 6,
+    height: 1,
+    homeXNorm: 0.83,
+    homeYNorm: 0.23,
+    zoneRadiusXNorm: 0.10,
+    zoneRadiusYNorm: 0.05,
+    driftSpeed: 0.78,
+    feedSpeed: 1.75,
+    zOrder: 1,
   },
 ];
 
+function clamp(v: number, min: number, max: number): number {
+  return v < min ? min : v > max ? max : v;
+}
+
+function randRange(min: number, max: number): number {
+  return min + Math.random() * (max - min);
+}
+
+function hexOrCssToRgba(color: string, alpha: number): string {
+  if (color.startsWith('#')) {
+    let hex = color.slice(1);
+    if (hex.length === 3) {
+      hex = hex.split('').map((c) => c + c).join('');
+    }
+    const n = parseInt(hex, 16);
+    if (!Number.isNaN(n)) {
+      const r = (n >> 16) & 255;
+      const g = (n >> 8) & 255;
+      const b = n & 255;
+      return `rgba(${r}, ${g}, ${b}, ${alpha.toFixed(3)})`;
+    }
+  }
+  return color;
+}
+
+function resolveFishRoleColor(
+  species: FishSpec['species'],
+  roleChar: string,
+  cfg: AquariumLedConfig
+): string {
+  switch (species) {
+    case 'shark':
+      if (roleChar === '2') return cfg.sharkBelly;
+      if (roleChar === '3') return cfg.sharkEye;
+      if (roleChar === '4') return cfg.sharkTop;
+      return cfg.sharkTop;
+    case 'angel':
+      if (roleChar === '2' || roleChar === '4') return cfg.angelFin;
+      if (roleChar === '3') return cfg.sharkEye;
+      return cfg.angelBody;
+    case 'clown':
+      if (roleChar === '2') return cfg.clownStripe;
+      if (roleChar === '3') return cfg.sharkEye;
+      return cfg.clownPrimary;
+    case 'tang':
+      if (roleChar === '3') return cfg.sharkEye;
+      if (roleChar === '4') return cfg.angelFin;
+      return cfg.schoolColors[1];
+    case 'minnow':
+      if (roleChar === '3') return cfg.sharkEye;
+      if (roleChar === '4') return cfg.waterline;
+      return cfg.schoolColors[0];
+  }
+}
+
+/**
+ * Pure 2D ASCII LED-Matrix Digital Aquarium (Canvas 2D monospace character grid).
+ */
 export default function DigitalAquarium({
   theme,
   isAmbientAudioOn,
+  aquariumConfig,
   onFoodDropped,
   onFoodEaten,
 }: DigitalAquariumProps) {
   const containerRef = useRef<HTMLDivElement>(null);
-  const ambientAudioRef = useRef(isAmbientAudioOn);
-  const dropCbRef = useRef(onFoodDropped);
-  const eatCbRef = useRef(onFoodEaten);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const bgCacheRef = useRef<{
+    canvas: HTMLCanvasElement;
+    key: string;
+  } | null>(null);
 
-  const [webglFailed, setWebglFailed] = useState(false);
   const [recentFeedPulse, setRecentFeedPulse] = useState(false);
+  const feedPulseTimerRef = useRef<number | null>(null);
 
-  // Refs for dropping food from pointer handler inside React
-  const feedTriggerRef = useRef<((normX: number, normY: number) => void) | null>(null);
+  const configRef = useRef<AquariumLedConfig>(aquariumConfig);
+  configRef.current = aquariumConfig;
+  const ambientAudioRef = useRef<boolean>(isAmbientAudioOn);
+  ambientAudioRef.current = isAmbientAudioOn;
+  const onFoodDroppedRef = useRef(onFoodDropped);
+  onFoodDroppedRef.current = onFoodDropped;
+  const onFoodEatenRef = useRef(onFoodEaten);
+  onFoodEatenRef.current = onFoodEaten;
 
-  useEffect(() => {
-    ambientAudioRef.current = isAmbientAudioOn;
-  }, [isAmbientAudioOn]);
+  const simRef = useRef<{
+    cols: number;
+    rows: number;
+    cellW: number;
+    cellH: number;
+    offsetX: number;
+    offsetY: number;
+    width: number;
+    height: number;
+    fishes: FishState[];
+    bubbles: Bubble[];
+    plants: PlantCluster[];
+    pellets: FoodPellet[];
+    ripples: WaterRipple[];
+    nextPelletId: number;
+    time: number;
+  } | null>(null);
 
-  useEffect(() => {
-    dropCbRef.current = onFoodDropped;
-    eatCbRef.current = onFoodEaten;
-  }, [onFoodDropped, onFoodEaten]);
+  const computeBounds = useCallback((spec: FishSpec, cols: number, rows: number) => {
+    const minCol = 1;
+    const maxCol = Math.max(minCol, cols - spec.width - 1);
+    const minRow = 1;
+    const maxRow = Math.max(minRow, rows - spec.height - 2);
 
-  useEffect(() => {
-    const container = containerRef.current;
-    if (!container) return;
+    const homeCol = clamp(
+      Math.round(spec.homeXNorm * cols - spec.width * 0.5),
+      minCol,
+      maxCol
+    );
+    const homeRow = clamp(
+      Math.round(spec.homeYNorm * rows - spec.height * 0.5),
+      minRow,
+      maxRow
+    );
+    const radX = Math.max(3, Math.round(spec.zoneRadiusXNorm * cols));
+    const radY = Math.max(1, Math.round(spec.zoneRadiusYNorm * rows));
 
-    const prefersReducedMotion =
-      typeof window !== 'undefined' &&
-      window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    return {
+      minCol: clamp(homeCol - radX, minCol, maxCol),
+      maxCol: clamp(homeCol + radX, minCol, maxCol),
+      minRow: clamp(homeRow - radY, minRow, maxRow),
+      maxRow: clamp(homeRow + radY, minRow, maxRow),
+      homeCol,
+      homeRow,
+      globalMaxCol: maxCol,
+      globalMaxRow: maxRow,
+    };
+  }, []);
 
-    let renderer: THREE.WebGLRenderer;
-    try {
-      renderer = new THREE.WebGLRenderer({
-        antialias: true,
-        alpha: true,
-        powerPreference: 'high-performance',
+  const initLayout = useCallback(
+    (width: number, height: number, preserveFish: boolean) => {
+      const w = Math.max(220, Math.floor(width));
+      const h = Math.max(140, Math.floor(height));
+
+      // Maintain readable ~44-62 columns and ~14-18 rows on every viewport
+      const cellW = clamp(Math.floor(w / 50), 6, 9);
+      const cellH = clamp(Math.floor(h / 16), 9, 13);
+      const cols = Math.max(32, Math.floor((w - 8) / cellW));
+      const rows = Math.max(13, Math.floor((h - 6) / cellH));
+      const offsetX = Math.floor((w - cols * cellW) / 2);
+      const offsetY = Math.floor((h - rows * cellH) / 2);
+
+      const plantFractions = [0.06, 0.14, 0.68, 0.87, 0.93];
+      const plants: PlantCluster[] = plantFractions
+        .map((fx, idx) => ({
+          baseCol: clamp(Math.round(fx * cols), 1, cols - 2),
+          height: clamp(3 + ((idx * 2) % 4), 3, Math.max(3, Math.floor(rows * 0.36))),
+          phase: idx * 1.4,
+          colorIdx: (idx % 2 === 0 ? 0 : 1) as 0 | 1,
+        }))
+        .filter((p, i, arr) => i === 0 || Math.abs(p.baseCol - arr[i - 1].baseCol) >= 3);
+
+      const prev = simRef.current;
+      const fishes: FishState[] = FISH_SPECS.map((spec, idx) => {
+        const b = computeBounds(spec, cols, rows);
+        const old = preserveFish && prev ? prev.fishes.find((f) => f.spec.id === spec.id) : undefined;
+        const startX = old ? clamp(old.x, 1, b.globalMaxCol) : b.homeCol;
+        const startY = old ? clamp(old.y, 1, b.globalMaxRow) : b.homeRow;
+        const facingRight = old ? old.facingRight : idx % 2 === 1;
+
+        return {
+          spec,
+          x: startX,
+          y: startY,
+          targetX: clamp(startX + (facingRight ? 3 : -3), b.minCol, b.maxCol),
+          targetY: startY,
+          facingRight,
+          isPaused: old ? old.isPaused : idx % 2 === 0,
+          phaseTimer: old ? old.phaseTimer : randRange(1.5, 4.5),
+          stepSpeed: spec.driftSpeed * randRange(0.8, 1.15),
+          bobPhase: old ? old.bobPhase : randRange(0, Math.PI * 2),
+          reactionDelay: randRange(0.35, 0.9),
+          feedCooldown: 0,
+        };
       });
-    } catch {
-      setWebglFailed(true);
-      return;
-    }
 
-    const width = Math.max(container.clientWidth, 240);
-    const height = Math.max(container.clientHeight, 140);
+      const bubbles: Bubble[] =
+        preserveFish && prev && prev.bubbles.length > 0
+          ? prev.bubbles.map((bub) => ({
+              ...bub,
+              col: clamp(bub.col, 2, cols - 3),
+              row: clamp(bub.row, 1.5, rows - 2),
+            }))
+          : [0, 1, 2, 3].map((i) => ({
+              col: clamp(Math.round((0.14 + i * 0.24) * cols), 2, cols - 3),
+              row: randRange(2, rows - 2.5),
+              speed: randRange(0.95, 1.55),
+              wobblePhase: randRange(0, Math.PI * 2),
+            }));
 
-    renderer.setSize(width, height);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.75));
-    container.innerHTML = '';
-    container.appendChild(renderer.domElement);
-
-    const scene = new THREE.Scene();
-    scene.background = new THREE.Color('#020813');
-    scene.fog = new THREE.FogExp2('#020813', 0.045);
-
-    const aspect = width / height;
-    const camera = new THREE.PerspectiveCamera(42, aspect, 0.1, 60);
-    camera.position.set(0, 0.15, 7.6);
-    camera.lookAt(0, 0, 0);
-
-    // Tank world dimensions computed from visible frustum at z = 0
-    const computeTankBounds = (cam: THREE.PerspectiveCamera) => {
-      const vFov = (cam.fov * Math.PI) / 180;
-      const visH = 2 * Math.tan(vFov / 2) * cam.position.z;
-      const visW = visH * cam.aspect;
-      return {
-        halfW: visW * 0.48,
-        seabedY: -visH * 0.37,
-        waterlineY: visH * 0.38,
-        minZ: -1.1,
-        maxZ: 1.0,
-        visW,
-        visH,
+      simRef.current = {
+        cols,
+        rows,
+        cellW,
+        cellH,
+        offsetX,
+        offsetY,
+        width: w,
+        height: h,
+        fishes,
+        bubbles,
+        plants,
+        pellets: preserveFish && prev ? prev.pellets : [],
+        ripples: preserveFish && prev ? prev.ripples : [],
+        nextPelletId: prev?.nextPelletId ?? 1,
+        time: prev?.time ?? 0,
       };
-    };
+    },
+    [computeBounds]
+  );
 
-    let bounds = computeTankBounds(camera);
+  const dropFoodAt = useCallback(
+    (normX: number) => {
+      const sim = simRef.current;
+      if (!sim) return;
 
-    // Track disposable resources
-    const disposables: { dispose: () => void }[] = [];
-    const track = <T extends { dispose: () => void }>(item: T): T => {
-      disposables.push(item);
-      return item;
-    };
+      const centerCol = clamp(Math.round(normX * sim.cols), 2, sim.cols - 3);
+      sim.ripples.push({ col: centerCol, age: 0, maxAge: 1.1 });
 
-    // Lighting — Abyssal Depth + Cyan Top Shimmer
-    const ambientLight = new THREE.AmbientLight('#0e7490', 1.1);
-    scene.add(ambientLight);
-
-    const topCyanLight = new THREE.PointLight('#22d3ee', 2.4, 22);
-    topCyanLight.position.set(0, 4.2, 3.0);
-    scene.add(topCyanLight);
-
-    const bottomGlowLight = new THREE.PointLight('#06b6d4', 1.4, 14);
-    bottomGlowLight.position.set(0, -3.5, 2.2);
-    scene.add(bottomGlowLight);
-
-    const fillLight = new THREE.DirectionalLight('#e0f2fe', 0.9);
-    fillLight.position.set(2, 3, 5);
-    scene.add(fillLight);
-
-    // 1. Cyan Waterline Surface (Segmented pixel wave bar across top)
-    const waterlineSegments: THREE.Mesh[] = [];
-    const waveSegCount = 34;
-    const waveVoxelGeo = track(new THREE.BoxGeometry(0.32, 0.085, 0.32));
-    const waveMatTop = track(
-      new THREE.MeshBasicMaterial({ color: '#22d3ee', transparent: true, opacity: 0.9 })
-    );
-    const waveMatGlow = track(
-      new THREE.MeshBasicMaterial({ color: '#67e8f9', transparent: true, opacity: 0.45 })
-    );
-    const waterlineGroup = new THREE.Group();
-    scene.add(waterlineGroup);
-
-    for (let i = 0; i < waveSegCount; i++) {
-      const ratio = i / (waveSegCount - 1) - 0.5;
-      const m = new THREE.Mesh(waveVoxelGeo, i % 2 === 0 ? waveMatTop : waveMatGlow);
-      m.position.set(ratio * (bounds.visW * 1.04), bounds.waterlineY + 0.16, 0.15);
-      waterlineGroup.add(m);
-      waterlineSegments.push(m);
-    }
-
-    // 2. Cyan Seabed Substrate (Layered voxel floor like attached video)
-    const sandGroup = new THREE.Group();
-    scene.add(sandGroup);
-    const sandMainGeo = track(new THREE.BoxGeometry(bounds.visW * 1.15, 0.46, 2.6));
-    const sandMainMat = track(
-      new THREE.MeshStandardMaterial({
-        color: '#0891b2',
-        emissive: '#0e7490',
-        emissiveIntensity: 0.55,
-        roughness: 0.85,
-      })
-    );
-    const sandBaseMesh = new THREE.Mesh(sandMainGeo, sandMainMat);
-    sandBaseMesh.position.set(0, bounds.seabedY - 0.35, -0.15);
-    sandGroup.add(sandBaseMesh);
-
-    // Top bright cyan pixel stipple blocks along substrate surface
-    const sandBlockGeo = track(new THREE.BoxGeometry(0.18, 0.09, 0.24));
-    const sandBrightMat = track(
-      new THREE.MeshBasicMaterial({ color: '#22d3ee', transparent: true, opacity: 0.92 })
-    );
-    const sandMidMat = track(
-      new THREE.MeshBasicMaterial({ color: '#06b6d4', transparent: true, opacity: 0.78 })
-    );
-    for (let i = 0; i < 42; i++) {
-      const bx = ((i / 41) - 0.5) * bounds.visW * 1.04;
-      const bz = ((i * 37) % 10) * 0.14 - 0.65;
-      const b = new THREE.Mesh(sandBlockGeo, i % 3 === 0 ? sandBrightMat : sandMidMat);
-      b.position.set(bx, bounds.seabedY - 0.12 + ((i % 2) * 0.03), bz);
-      sandGroup.add(b);
-    }
-
-    // 3. Glowing Pixel Seaweed / Aquatic Kelp Columns
-    const kelpStrands: KelpStrand[] = [];
-    const kelpVoxelGeo = track(new THREE.BoxGeometry(0.12, 0.14, 0.11));
-    const kelpDarkMat = track(
-      new THREE.MeshStandardMaterial({
-        color: '#16a34a',
-        emissive: '#15803d',
-        emissiveIntensity: 0.45,
-        roughness: 0.5,
-      })
-    );
-    const kelpBrightMat = track(
-      new THREE.MeshStandardMaterial({
-        color: '#4ade80',
-        emissive: '#22c55e',
-        emissiveIntensity: 0.65,
-        roughness: 0.4,
-      })
-    );
-    const kelpDefs = [
-      { xRatio: -0.41, z: -0.35, hCount: 14 },
-      { xRatio: -0.36, z: -0.15, hCount: 9 },
-      { xRatio: -0.22, z: -0.6, hCount: 11 },
-      { xRatio: 0.14, z: -0.55, hCount: 8 },
-      { xRatio: 0.30, z: -0.25, hCount: 15 },
-      { xRatio: 0.36, z: -0.45, hCount: 10 },
-      { xRatio: 0.43, z: -0.15, hCount: 12 },
-    ];
-
-    kelpDefs.forEach((def, idx) => {
-      const segments: THREE.Mesh[] = [];
-      const baseX = def.xRatio * bounds.visW;
-      const baseY = bounds.seabedY - 0.05;
-      for (let s = 0; s < def.hCount; s++) {
-        const seg = new THREE.Mesh(kelpVoxelGeo, s % 3 === 2 ? kelpBrightMat : kelpDarkMat);
-        seg.position.set(baseX, baseY + s * 0.145, def.z);
-        scene.add(seg);
-        segments.push(seg);
-      }
-      kelpStrands.push({
-        segments,
-        baseX,
-        baseY,
-        baseZ: def.z,
-        phaseOffset: idx * 1.37,
-        freq: 1.05 + (idx % 3) * 0.28,
-        amp: 0.045 + (idx % 2) * 0.025,
-      });
-    });
-
-    // 4. Suspended Underwater Plankton / Matrix Dust Particles
-    const planktonCount = 95;
-    const planktonPositions = new Float32Array(planktonCount * 3);
-    for (let i = 0; i < planktonCount; i++) {
-      planktonPositions[i * 3] = (Math.random() - 0.5) * bounds.visW * 1.1;
-      planktonPositions[i * 3 + 1] =
-        bounds.seabedY + Math.random() * (bounds.waterlineY - bounds.seabedY);
-      planktonPositions[i * 3 + 2] = -0.9 + Math.random() * 1.9;
-    }
-    const planktonGeo = track(new THREE.BufferGeometry());
-    planktonGeo.setAttribute('position', new THREE.BufferAttribute(planktonPositions, 3));
-    const planktonMat = track(
-      new THREE.PointsMaterial({
-        color: '#67e8f9',
-        size: 0.045,
-        transparent: true,
-        opacity: 0.35,
-      })
-    );
-    const planktonPoints = new THREE.Points(planktonGeo, planktonMat);
-    scene.add(planktonPoints);
-
-    // 5. Pixel Fish Builder
-    const voxelCacheGeo = track(new THREE.BoxGeometry(1, 1, 0.92));
-    const matCache = new Map<string, THREE.MeshStandardMaterial>();
-    const getVoxelMat = (hex: string) => {
-      let m = matCache.get(hex);
-      if (!m) {
-        m = track(
-          new THREE.MeshStandardMaterial({
-            color: hex,
-            emissive: hex,
-            emissiveIntensity: 0.25,
-            roughness: 0.35,
-            metalness: 0.15,
-          })
-        );
-        matCache.set(hex, m);
-      }
-      return m;
-    };
-
-    const spawnFish = (template: FishTemplate, index: number): FishEntity => {
-      const group = new THREE.Group();
-      const bodyGroup = new THREE.Group();
-      const tailGroup = new THREE.Group();
-
-      for (const v of template.body) {
-        const mesh = new THREE.Mesh(voxelCacheGeo, getVoxelMat(v.color));
-        mesh.scale.setScalar(template.scale);
-        mesh.position.set(v.x * template.scale, v.y * template.scale, (v.z || 0) * template.scale);
-        bodyGroup.add(mesh);
-      }
-
-      // Pivot tail cleanly at x = -1.6 * scale
-      const tailPivotX = -1.5 * template.scale;
-      tailGroup.position.set(tailPivotX, 0, 0);
-      for (const v of template.tail) {
-        const mesh = new THREE.Mesh(voxelCacheGeo, getVoxelMat(v.color));
-        mesh.scale.setScalar(template.scale);
-        mesh.position.set(
-          v.x * template.scale - tailPivotX,
-          v.y * template.scale,
-          (v.z || 0) * template.scale
-        );
-        tailGroup.add(mesh);
-      }
-
-      let finGroup: THREE.Group | undefined;
-      if (template.fin) {
-        finGroup = new THREE.Group();
-        for (const v of template.fin) {
-          const mesh = new THREE.Mesh(voxelCacheGeo, getVoxelMat(v.color));
-          mesh.scale.setScalar(template.scale * 0.85);
-          mesh.position.set(v.x * template.scale, v.y * template.scale, (v.z || 0) * template.scale);
-          finGroup.add(mesh);
-        }
-        group.add(finGroup);
-      }
-
-      group.add(bodyGroup);
-      group.add(tailGroup);
-      scene.add(group);
-
-      const startFacingRight = index % 2 === 0;
-      const startX = (Math.random() - 0.5) * bounds.halfW * 1.5;
-      const midY = (bounds.seabedY + bounds.waterlineY) * 0.5;
-      const spanY = bounds.waterlineY - bounds.seabedY;
-      const startY = midY + template.preferredY * (spanY * 0.35) + (Math.random() - 0.5) * 0.45;
-      const startZ = -0.45 + Math.random() * 0.9;
-
-      group.position.set(startX, startY, startZ);
-
-      const initialYaw = startFacingRight ? 0 : Math.PI;
-      const speed = template.baseSpeed * (0.8 + Math.random() * 0.4);
-      const vel = new THREE.Vector3(Math.cos(initialYaw) * speed, (Math.random() - 0.5) * 0.25, 0);
-
-      return {
-        group,
-        tailGroup,
-        finGroup,
-        template,
-        pos: group.position,
-        vel,
-        yaw: initialYaw,
-        targetYaw: initialYaw,
-        pitch: 0,
-        roll: 0,
-        speedMultiplier: 1,
-        targetSpeedMult: 0.9 + Math.random() * 0.3,
-        wanderTimer: 0.5 + Math.random() * 2.5,
-        wanderTarget: new THREE.Vector3(
-          (Math.random() - 0.5) * bounds.halfW * 1.5,
-          bounds.seabedY + 0.45 + Math.random() * (spanY - 0.8),
-          (Math.random() - 0.5) * 0.9
-        ),
-        idleTimer: Math.random() * 4,
-        isIdling: false,
-        tailPhase: Math.random() * Math.PI * 2,
-        hungerCooldown: 0,
-        reactionDelay: 0.04 + Math.random() * 0.22,
-        focusedPelletId: null,
-      };
-    };
-
-    const fishes: FishEntity[] = FISH_TEMPLATES.map((tpl, i) => spawnFish(tpl, i));
-
-    // Shared effect pools
-    const foodGeo = track(new THREE.BoxGeometry(0.08, 0.08, 0.08));
-    const foodMat = track(
-      new THREE.MeshBasicMaterial({ color: '#fbbf24' })
-    );
-    const foodMatAlt = track(
-      new THREE.MeshBasicMaterial({ color: '#f59e0b' })
-    );
-
-    const bubbleGeo = track(new THREE.BoxGeometry(0.055, 0.055, 0.055));
-    const bubbleMat = track(
-      new THREE.MeshBasicMaterial({ color: '#a5f3fc', transparent: true, opacity: 0.72 })
-    );
-
-    const sparkleGeo = track(new THREE.BoxGeometry(0.05, 0.05, 0.05));
-    const sparkleMat = track(
-      new THREE.MeshBasicMaterial({ color: '#fde047', transparent: true, opacity: 0.95 })
-    );
-
-    const rippleGeo = track(new THREE.RingGeometry(0.06, 0.11, 20));
-    const rippleMatProto = track(
-      new THREE.MeshBasicMaterial({
-        color: '#67e8f9',
-        side: THREE.DoubleSide,
-        transparent: true,
-        opacity: 0.85,
-      })
-    );
-
-    const pellets: FoodPellet[] = [];
-    const particles: ParticleFx[] = [];
-    const ripples: SurfaceRipple[] = [];
-    let nextPelletId = 1;
-    let bubbleEmitAccumulator = 0;
-
-    const spawnBubble = (x: number, y: number, z: number, vySpeed = 0.55) => {
-      if (particles.length > 140) return;
-      const m = new THREE.Mesh(bubbleGeo, bubbleMat.clone());
-      m.position.set(x, y, z);
-      scene.add(m);
-      particles.push({
-        mesh: m,
-        vel: new THREE.Vector3((Math.random() - 0.5) * 0.08, vySpeed + Math.random() * 0.25, 0),
-        life: 0,
-        maxLife: 2.2 + Math.random() * 1.6,
-        isBubble: true,
-        wobblePhase: Math.random() * Math.PI * 2,
-      });
-    };
-
-    const spawnEatSparkles = (origin: THREE.Vector3) => {
-      for (let i = 0; i < 6; i++) {
-        const m = new THREE.Mesh(sparkleGeo, sparkleMat.clone());
-        m.position.copy(origin);
-        scene.add(m);
-        particles.push({
-          mesh: m,
-          vel: new THREE.Vector3(
-            (Math.random() - 0.5) * 1.6,
-            (Math.random() - 0.2) * 1.4,
-            (Math.random() - 0.5) * 0.8
-          ),
-          life: 0,
-          maxLife: 0.42 + Math.random() * 0.22,
-          isBubble: false,
-          wobblePhase: 0,
-        });
-      }
-      spawnBubble(origin.x, origin.y + 0.05, origin.z, 0.75);
-    };
-
-    const spawnWaterlineRipple = (worldX: number, worldZ: number) => {
-      const m = new THREE.Mesh(rippleGeo, rippleMatProto.clone());
-      m.position.set(worldX, bounds.waterlineY + 0.14, worldZ);
-      m.rotation.x = Math.PI / 2;
-      scene.add(m);
-      ripples.push({ mesh: m, life: 0, maxLife: 0.85 });
-    };
-
-    const dropFoodAt = (normX: number, normY: number) => {
-      const clampedX = Math.max(-0.92, Math.min(0.92, normX * 2 - 1));
-      const worldX = clampedX * bounds.halfW;
-      const clickWorldY = bounds.waterlineY - normY * (bounds.waterlineY - bounds.seabedY);
-      const dropZ = (Math.random() - 0.5) * 0.55;
-
-      // Waterline ripple + entry splash
-      spawnWaterlineRipple(worldX, dropZ);
-      for (let i = 0; i < 3; i++) {
-        spawnBubble(worldX + (Math.random() - 0.5) * 0.25, bounds.waterlineY - 0.05, dropZ, -0.35);
-      }
-
-      // Drop 4 golden pixel food flakes from above waterline
-      const count = 4;
+      const count = 2 + (sim.nextPelletId % 2);
       for (let i = 0; i < count; i++) {
-        if (pellets.length >= 28) {
-          const oldest = pellets.shift();
-          if (oldest) scene.remove(oldest.mesh);
-        }
-        const mesh = new THREE.Mesh(foodGeo, i % 2 === 0 ? foodMat : foodMatAlt);
-        const startX = worldX + (Math.random() - 0.5) * 0.42;
-        const startY = bounds.waterlineY + 0.05 + i * 0.09;
-        mesh.position.set(startX, startY, dropZ + (Math.random() - 0.5) * 0.25);
-        scene.add(mesh);
-        pellets.push({
-          id: nextPelletId++,
-          mesh,
-          pos: mesh.position,
-          velY: -(0.36 + Math.random() * 0.16),
-          swayPhase: Math.random() * Math.PI * 2,
-          swayAmp: 0.25 + Math.random() * 0.22,
+        sim.pellets.push({
+          id: sim.nextPelletId++,
+          col: clamp(centerCol + (i - 1) * 1.1 + randRange(-0.4, 0.4), 1, sim.cols - 2),
+          row: 1.0 + i * 0.35,
+          vx: randRange(-0.22, 0.22),
+          sinkSpeed: randRange(1.15, 1.65),
           age: 0,
-          groundedAge: 0,
-          consumed: false,
+          eaten: false,
         });
-      }
-
-      // Also drop an underwater tap pulse ring if clicked deeper in tank
-      if (normY > 0.25) {
-        const tapRipple = new THREE.Mesh(rippleGeo, rippleMatProto.clone());
-        tapRipple.position.set(worldX, clickWorldY, dropZ + 0.2);
-        scene.add(tapRipple);
-        ripples.push({ mesh: tapRipple, life: 0, maxLife: 0.55 });
       }
 
       if (ambientAudioRef.current) {
         playAquariumFeedPlop();
       }
+      onFoodDroppedRef.current?.();
+
       setRecentFeedPulse(true);
-      setTimeout(() => setRecentFeedPulse(false), 380);
-      dropCbRef.current?.();
+      if (feedPulseTimerRef.current) window.clearTimeout(feedPulseTimerRef.current);
+      feedPulseTimerRef.current = window.setTimeout(() => {
+        setRecentFeedPulse(false);
+      }, 650);
+    },
+    []
+  );
+
+  useEffect(() => {
+    const container = containerRef.current;
+    const canvas = canvasRef.current;
+    if (!container || !canvas) return;
+    const ctx = canvas.getContext('2d', { alpha: false });
+    if (!ctx) return;
+
+    let reducedMotion =
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+
+    const motionMq =
+      typeof window !== 'undefined'
+        ? window.matchMedia?.('(prefers-reduced-motion: reduce)')
+        : null;
+    const handleMotionChange = (e: MediaQueryListEvent) => {
+      reducedMotion = e.matches;
+    };
+    motionMq?.addEventListener?.('change', handleMotionChange);
+
+    let dpr = Math.min(window.devicePixelRatio || 1, 2);
+
+    const syncSize = (preserveFish: boolean) => {
+      const rect = container.getBoundingClientRect();
+      const w = Math.max(220, Math.floor(rect.width));
+      const h = Math.max(140, Math.floor(rect.height));
+      dpr = Math.min(window.devicePixelRatio || 1, 2);
+      canvas.width = Math.floor(w * dpr);
+      canvas.height = Math.floor(h * dpr);
+      canvas.style.width = `${w}px`;
+      canvas.style.height = `${h}px`;
+      initLayout(w, h, preserveFish);
     };
 
-    feedTriggerRef.current = dropFoodAt;
+    syncSize(false);
 
-    // Helper for smooth shortest angle interpolation
-    const lerpAngle = (a: number, b: number, t: number) => {
-      let diff = ((b - a + Math.PI) % (Math.PI * 2)) - Math.PI;
-      if (diff < -Math.PI) diff += Math.PI * 2;
-      return a + diff * t;
-    };
+    const resizeObserver =
+      typeof ResizeObserver !== 'undefined'
+        ? new ResizeObserver(() => syncSize(true))
+        : null;
+    resizeObserver?.observe(container);
 
-    const clock = new THREE.Clock();
-    let animId = 0;
+    const handleWinResize = () => syncSize(true);
+    window.addEventListener('resize', handleWinResize);
 
-    const animate = () => {
-      animId = requestAnimationFrame(animate);
-      const rawDt = clock.getDelta();
-      const dt = Math.min(rawDt, 0.05);
-      const elapsed = clock.elapsedTime;
-      const motionScale = prefersReducedMotion ? 0.28 : 1.0;
-
-      // A. Animate cyan surface waterline wave
-      for (let i = 0; i < waterlineSegments.length; i++) {
-        const seg = waterlineSegments[i];
-        seg.position.y =
-          bounds.waterlineY +
-          0.16 +
-          Math.sin(elapsed * 2.1 + i * 0.45) * 0.025 * motionScale;
+    const getBackgroundCache = (
+      w: number,
+      h: number,
+      cols: number,
+      rows: number,
+      cellW: number,
+      cellH: number,
+      offsetX: number,
+      offsetY: number,
+      cfg: AquariumLedConfig
+    ) => {
+      const key = `${w}x${h}:${cols}x${rows}:${cfg.matrixBg}:${cfg.unlitCell}:${dpr}`;
+      if (bgCacheRef.current && bgCacheRef.current.key === key) {
+        return bgCacheRef.current.canvas;
       }
 
-      // B. Sway glowing pixel kelp stalks organically
-      for (const strand of kelpStrands) {
-        for (let s = 0; s < strand.segments.length; s++) {
-          const seg = strand.segments[s];
-          const heightFactor = (s + 1) / strand.segments.length;
-          const sway =
-            Math.sin(elapsed * strand.freq + strand.phaseOffset - s * 0.38) *
-            strand.amp *
-            heightFactor *
-            motionScale;
-          const microSway =
-            Math.cos(elapsed * (strand.freq * 1.7) + s * 0.22) *
-            0.012 *
-            heightFactor *
-            motionScale;
-          seg.position.x = strand.baseX + sway + microSway;
+      const off = document.createElement('canvas');
+      off.width = Math.floor(w * dpr);
+      off.height = Math.floor(h * dpr);
+      const octx = off.getContext('2d', { alpha: false });
+      if (octx) {
+        octx.setTransform(dpr, 0, 0, dpr, 0, 0);
+        octx.fillStyle = cfg.matrixBg;
+        octx.fillRect(0, 0, w, h);
+
+        // Draw clearly visible LED matrix grid of tiny unlit LED cells
+        octx.fillStyle = cfg.unlitCell;
+        const padX = Math.max(1, Math.floor(cellW * 0.16));
+        const padY = Math.max(1, Math.floor(cellH * 0.16));
+        const dotR = Math.max(0.85, Math.min(1.4, cellW * 0.16));
+
+        for (let r = 0; r < rows; r++) {
+          const y = offsetY + r * cellH;
+          for (let c = 0; c < cols; c++) {
+            const x = offsetX + c * cellW;
+            // Subtle dark housing square around each pixel cell
+            octx.globalAlpha = 0.28;
+            octx.fillRect(x + 0.5, y + 0.5, cellW - 1, cellH - 1);
+            // Tiny center unlit LED emitter pip
+            octx.globalAlpha = 0.72;
+            octx.beginPath();
+            octx.arc(x + cellW * 0.5, y + cellH * 0.5, dotR, 0, Math.PI * 2);
+            octx.fill();
+          }
+        }
+        octx.globalAlpha = 1;
+
+        // Subtle vertical & horizontal LED matrix pixel seams
+        octx.strokeStyle = cfg.matrixBg;
+        octx.lineWidth = Math.max(0.75, Math.min(1.1, padX * 0.6));
+        for (let c = 0; c <= cols; c++) {
+          const x = offsetX + c * cellW;
+          octx.beginPath();
+          octx.moveTo(x, offsetY);
+          octx.lineTo(x, offsetY + rows * cellH);
+          octx.stroke();
+        }
+        for (let r = 0; r <= rows; r++) {
+          const y = offsetY + r * cellH;
+          octx.beginPath();
+          octx.moveTo(offsetX, y);
+          octx.lineTo(offsetX + cols * cellW, y);
+          octx.stroke();
+        }
+        void padY;
+      }
+
+      bgCacheRef.current = { canvas: off, key };
+      return off;
+    };
+
+    const stepSimulation = (dt: number) => {
+      const sim = simRef.current;
+      if (!sim || reducedMotion) return;
+
+      sim.time += dt;
+
+      // Ripples
+      for (let i = sim.ripples.length - 1; i >= 0; i--) {
+        sim.ripples[i].age += dt;
+        if (sim.ripples[i].age >= sim.ripples[i].maxAge) {
+          sim.ripples.splice(i, 1);
         }
       }
 
-      // C. Ambient bubble emitter streams (left side main column + gentle right vent)
-      bubbleEmitAccumulator += dt * motionScale;
-      if (bubbleEmitAccumulator > 0.28) {
-        bubbleEmitAccumulator = 0;
-        const leftVentX = -bounds.halfW * 0.84 + (Math.random() - 0.5) * 0.22;
-        spawnBubble(leftVentX, bounds.seabedY + 0.05, -0.2 + Math.random() * 0.2, 0.58);
-        if (Math.random() < 0.35) {
-          const rightVentX = bounds.halfW * 0.72 + (Math.random() - 0.5) * 0.2;
-          spawnBubble(rightVentX, bounds.seabedY + 0.05, -0.35, 0.48);
-        }
-      }
-
-      // D. Drift suspended underwater plankton gently
-      const pAttr = planktonGeo.getAttribute('position') as THREE.BufferAttribute;
-      for (let i = 0; i < planktonCount; i++) {
-        let px = pAttr.getX(i) + Math.sin(elapsed * 0.4 + i) * 0.0018 * motionScale;
-        let py = pAttr.getY(i) + Math.cos(elapsed * 0.35 + i * 1.7) * 0.0012 * motionScale;
-        if (px > bounds.halfW * 1.05) px = -bounds.halfW * 1.05;
-        if (px < -bounds.halfW * 1.05) px = bounds.halfW * 1.05;
-        if (py > bounds.waterlineY) py = bounds.seabedY + 0.2;
-        pAttr.setXY(i, px, py);
-      }
-      pAttr.needsUpdate = true;
-
-      // E. Update falling food pellets
-      for (let i = pellets.length - 1; i >= 0; i--) {
-        const p = pellets[i];
+      // Food pellets sinking calmly
+      for (let i = sim.pellets.length - 1; i >= 0; i--) {
+        const p = sim.pellets[i];
         p.age += dt;
-        if (p.consumed) {
-          scene.remove(p.mesh);
-          pellets.splice(i, 1);
+        if (p.eaten || p.age > 16) {
+          sim.pellets.splice(i, 1);
           continue;
         }
-        if (p.pos.y > bounds.seabedY + 0.04) {
-          p.pos.y += p.velY * dt * (prefersReducedMotion ? 0.5 : 1);
-          p.pos.x += Math.sin(elapsed * 2.4 + p.swayPhase) * p.swayAmp * dt;
-          p.mesh.rotation.z += 1.6 * dt;
-          p.mesh.rotation.x += 1.1 * dt;
-        } else {
-          p.pos.y = bounds.seabedY + 0.04;
-          p.groundedAge += dt;
-          if (p.groundedAge > 5.0) {
-            scene.remove(p.mesh);
-            pellets.splice(i, 1);
-          }
+        const seabedRow = sim.rows - 1.4;
+        if (p.row < seabedRow) {
+          p.row = Math.min(seabedRow, p.row + p.sinkSpeed * dt);
+          p.col = clamp(p.col + (p.vx + Math.sin(sim.time * 1.4 + p.id) * 0.15) * dt, 1, sim.cols - 2);
         }
       }
 
-      // F. Update bubbles & eat sparkles
-      for (let i = particles.length - 1; i >= 0; i--) {
-        const pt = particles[i];
-        pt.life += dt;
-        if (pt.isBubble) {
-          pt.mesh.position.y += pt.vel.y * dt;
-          pt.mesh.position.x +=
-            (pt.vel.x + Math.sin(elapsed * 3.5 + pt.wobblePhase) * 0.14) * dt;
-          const fade = Math.max(0, 1 - pt.life / pt.maxLife);
-          (pt.mesh.material as THREE.MeshBasicMaterial).opacity = 0.72 * fade;
-          if (pt.mesh.position.y >= bounds.waterlineY + 0.1 || pt.life >= pt.maxLife) {
-            scene.remove(pt.mesh);
-            (pt.mesh.material as THREE.Material).dispose();
-            particles.splice(i, 1);
-          }
-        } else {
-          pt.mesh.position.addScaledVector(pt.vel, dt);
-          pt.vel.multiplyScalar(0.94);
-          const fade = Math.max(0, 1 - pt.life / pt.maxLife);
-          (pt.mesh.material as THREE.MeshBasicMaterial).opacity = fade;
-          if (pt.life >= pt.maxLife) {
-            scene.remove(pt.mesh);
-            (pt.mesh.material as THREE.Material).dispose();
-            particles.splice(i, 1);
-          }
+      // Sparse slow rising bubbles
+      for (const bub of sim.bubbles) {
+        bub.row -= bub.speed * dt;
+        if (bub.row < 0.8) {
+          bub.row = sim.rows - 1.6 - randRange(0, 1.5);
+          bub.col = clamp(Math.round(randRange(2, sim.cols - 3)), 2, sim.cols - 3);
+          bub.speed = randRange(0.95, 1.55);
         }
       }
 
-      // G. Update expanding ripples
-      for (let i = ripples.length - 1; i >= 0; i--) {
-        const r = ripples[i];
-        r.life += dt;
-        const progress = r.life / r.maxLife;
-        const sc = 1 + progress * 4.2;
-        r.mesh.scale.setScalar(sc);
-        (r.mesh.material as THREE.MeshBasicMaterial).opacity = Math.max(0, 0.85 * (1 - progress));
-        if (r.life >= r.maxLife) {
-          scene.remove(r.mesh);
-          (r.mesh.material as THREE.Material).dispose();
-          ripples.splice(i, 1);
-        }
-      }
+      // Calm territorial fish movement
+      for (const fish of sim.fishes) {
+        fish.feedCooldown = Math.max(0, fish.feedCooldown - dt);
+        fish.bobPhase += dt * 0.9;
 
-      // H. Autonomous Natural Steering & Feeding AI per Fish
-      const spanY = bounds.waterlineY - bounds.seabedY;
-      for (let idx = 0; idx < fishes.length; idx++) {
-        const fish = fishes[idx];
-        fish.hungerCooldown = Math.max(0, fish.hungerCooldown - dt);
+        const bounds = computeBounds(fish.spec, sim.cols, sim.rows);
 
-        // 1) Look for available food pellets organically
-        let nearestPellet: FoodPellet | null = null;
-        let nearestDistSq = Infinity;
-        if (pellets.length > 0 && fish.hungerCooldown <= 0) {
-          for (const pel of pellets) {
-            if (pel.consumed || pel.age < fish.reactionDelay) continue;
-            const dSq = fish.pos.distanceToSquared(pel.pos);
-            if (dSq < nearestDistSq) {
-              nearestDistSq = dSq;
-              nearestPellet = pel;
+        // Look for nearby active food pellet
+        let targetPellet: FoodPellet | null = null;
+        if (sim.pellets.length > 0 && fish.feedCooldown <= 0) {
+          let bestDist = Infinity;
+          for (const p of sim.pellets) {
+            if (p.eaten) continue;
+            const mouthX = fish.facingRight ? fish.x + fish.spec.width - 1 : fish.x + 1;
+            const cy = fish.y + fish.spec.height * 0.5;
+            const dist = Math.hypot(p.col - mouthX, (p.row - cy) * 1.4);
+            if (dist < bestDist) {
+              bestDist = dist;
+              targetPellet = p;
             }
           }
         }
 
-        const desiredDir = new THREE.Vector3();
-        let targetSpeed = fish.template.baseSpeed * fish.speedMultiplier;
+        if (targetPellet) {
+          const desiredX = clamp(
+            targetPellet.col - (fish.facingRight ? fish.spec.width - 1 : 1),
+            1,
+            bounds.globalMaxCol
+          );
+          const desiredY = clamp(
+            targetPellet.row - fish.spec.height * 0.5,
+            1,
+            bounds.globalMaxRow
+          );
 
-        if (nearestPellet) {
-          fish.isIdling = false;
-          // Seek food pellet smoothly with agile burst
-          desiredDir.subVectors(nearestPellet.pos, fish.pos).normalize();
-          const dist = Math.sqrt(nearestDistSq);
-          targetSpeed = fish.template.maxSpeed * (dist < 0.55 ? 0.72 : 1.0);
+          const dx = desiredX - fish.x;
+          const dy = desiredY - fish.y;
+          const dist = Math.hypot(dx, dy);
 
-          // Check eat contact threshold
-          if (dist < 0.24) {
-            nearestPellet.consumed = true;
-            spawnEatSparkles(nearestPellet.pos);
-            fish.hungerCooldown = 0.35 + Math.random() * 0.35;
-            eatCbRef.current?.();
+          if (dist < 1.35) {
+            targetPellet.eaten = true;
+            fish.feedCooldown = 0.8;
+            fish.isPaused = true;
+            fish.phaseTimer = randRange(1.4, 2.8);
+            onFoodEatenRef.current?.();
+          } else {
+            fish.isPaused = false;
+            if (Math.abs(dx) > 0.6) {
+              fish.facingRight = dx > 0;
+            }
+            const step = Math.min(dist, fish.spec.feedSpeed * dt);
+            fish.x = clamp(fish.x + (dx / dist) * step, 1, bounds.globalMaxCol);
+            fish.y = clamp(fish.y + (dy / dist) * step, 1, bounds.globalMaxRow);
+          }
+          continue;
+        }
+
+        // Standard peaceful territorial drifting + natural pauses
+        fish.phaseTimer -= dt;
+        if (fish.isPaused) {
+          if (fish.phaseTimer <= 0) {
+            fish.isPaused = false;
+            // Pick a nearby local waypoint within this fish's territory
+            const sameDirBias = Math.random() < 0.62 ? (fish.facingRight ? 1 : -1) : (fish.facingRight ? -1 : 1);
+            const spanX = Math.max(2, Math.round((bounds.maxCol - bounds.minCol) * randRange(0.28, 0.72)));
+            fish.targetX = clamp(fish.x + sameDirBias * spanX, bounds.minCol, bounds.maxCol);
+
+            // Fallback flip if stuck near territory edge
+            if (Math.abs(fish.targetX - fish.x) < 1.2) {
+              fish.targetX = clamp(fish.x - sameDirBias * spanX, bounds.minCol, bounds.maxCol);
+            }
+
+            const spanY = Math.round(randRange(-1.2, 1.2));
+            fish.targetY = clamp(bounds.homeRow + spanY, bounds.minRow, bounds.maxRow);
+            fish.facingRight = fish.targetX >= fish.x;
+            fish.stepSpeed = fish.spec.driftSpeed * randRange(0.75, 1.15);
+            fish.phaseTimer = randRange(4.5, 9.5);
           }
         } else {
-          // 2) Natural unpredictable wandering with varied cruise/pause rhythms
-          fish.idleTimer -= dt;
-          if (fish.idleTimer <= 0) {
-            fish.isIdling = !fish.isIdling && Math.random() < 0.28;
-            fish.idleTimer = fish.isIdling
-              ? 0.7 + Math.random() * 1.1
-              : 2.2 + Math.random() * 3.8;
-            if (!fish.isIdling) {
-              fish.targetSpeedMult = 0.72 + Math.random() * 0.62;
-            }
-          }
+          const dx = fish.targetX - fish.x;
+          const dy = fish.targetY - fish.y;
+          const dist = Math.hypot(dx, dy);
 
-          fish.wanderTimer -= dt;
-          const distToTarget = fish.pos.distanceTo(fish.wanderTarget);
-          if (fish.wanderTimer <= 0 || distToTarget < 0.45) {
-            fish.wanderTimer = 1.6 + Math.random() * 3.0;
-            // Pick biased yet unpredictable waypoint within safe swim zone
-            const padX = bounds.halfW * 0.84;
-            const minY = bounds.seabedY + 0.32;
-            const maxY = bounds.waterlineY - 0.25;
-            const prefY = (minY + maxY) * 0.5 + fish.template.preferredY * (spanY * 0.28);
-            const randomY = minY + Math.random() * (maxY - minY);
-            const chosenY = Math.max(minY, Math.min(maxY, prefY * 0.45 + randomY * 0.55));
-            fish.wanderTarget.set(
-              (Math.random() * 2 - 1) * padX,
-              chosenY,
-              bounds.minZ * 0.75 + Math.random() * (bounds.maxZ - bounds.minZ) * 0.75
-            );
-          }
-
-          desiredDir.subVectors(fish.wanderTarget, fish.pos);
-          if (desiredDir.lengthSq() > 0.0001) desiredDir.normalize();
-          fish.speedMultiplier += (fish.targetSpeedMult - fish.speedMultiplier) * Math.min(1, dt * 1.6);
-          targetSpeed = fish.isIdling
-            ? fish.template.baseSpeed * 0.24
-            : fish.template.baseSpeed * fish.speedMultiplier;
-        }
-
-        // 3) Soft separation force between fish (avoid awkward collisions)
-        for (let otherIdx = 0; otherIdx < fishes.length; otherIdx++) {
-          if (idx === otherIdx) continue;
-          const other = fishes[otherIdx];
-          const diff = new THREE.Vector3().subVectors(fish.pos, other.pos);
-          const dist = diff.length();
-          const minSep = (fish.template.personalSpace + other.template.personalSpace) * 0.42;
-          if (dist > 0.001 && dist < minSep) {
-            const strength = ((minSep - dist) / minSep) * 1.5;
-            desiredDir.addScaledVector(diff.normalize(), strength);
+          if (dist < 0.45 || fish.phaseTimer <= 0) {
+            fish.x = clamp(Math.round(fish.x), bounds.minCol, bounds.maxCol);
+            fish.y = clamp(Math.round(fish.y), bounds.minRow, bounds.maxRow);
+            fish.isPaused = true;
+            fish.phaseTimer = randRange(2.4, 6.4);
+          } else {
+            // Soft organic ease as fish nears its resting spot
+            const ease = dist < 2.2 ? 0.55 + (dist / 2.2) * 0.45 : 1;
+            const move = Math.min(dist, fish.stepSpeed * ease * dt);
+            fish.x = clamp(fish.x + (dx / dist) * move, 1, bounds.globalMaxCol);
+            fish.y = clamp(fish.y + (dy / dist) * move, 1, bounds.globalMaxRow);
           }
         }
+      }
+    };
 
-        // 4) Smooth boundary containment repulsion
-        const wallMarginX = bounds.halfW * 0.82;
-        if (fish.pos.x > wallMarginX) desiredDir.x -= (fish.pos.x - wallMarginX) * 2.5;
-        if (fish.pos.x < -wallMarginX) desiredDir.x += (-wallMarginX - fish.pos.x) * 2.5;
-        if (fish.pos.y > bounds.waterlineY - 0.18) {
-          desiredDir.y -= (fish.pos.y - (bounds.waterlineY - 0.18)) * 3.2;
-        }
-        if (fish.pos.y < bounds.seabedY + 0.24) {
-          desiredDir.y += (bounds.seabedY + 0.24 - fish.pos.y) * 3.2;
-        }
-        if (fish.pos.z > bounds.maxZ * 0.85) desiredDir.z -= (fish.pos.z - bounds.maxZ * 0.85) * 2.2;
-        if (fish.pos.z < bounds.minZ * 0.85) desiredDir.z += (bounds.minZ * 0.85 - fish.pos.z) * 2.2;
+    const renderFrame = () => {
+      const sim = simRef.current;
+      if (!sim) return;
+      const cfg = configRef.current;
+      const { cols, rows, cellW, cellH, offsetX, offsetY, width, height } = sim;
 
-        if (desiredDir.lengthSq() > 0.0001) desiredDir.normalize();
+      // 1. Copy cached dark LED pixel matrix background
+      const bg = getBackgroundCache(width, height, cols, rows, cellW, cellH, offsetX, offsetY, cfg);
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.drawImage(bg, 0, 0);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-        // 5) Smooth velocity steering
-        const desiredVel = desiredDir.multiplyScalar(targetSpeed * motionScale);
-        const steerAlpha = Math.min(1, dt * fish.template.turnRate);
-        fish.vel.lerp(desiredVel, steerAlpha);
+      // 2. Build 2D character matrix cell buffer (clean occlusion, zero overlapping text)
+      const grid: (GridCell | null)[][] = Array.from({ length: rows }, () =>
+        new Array<GridCell | null>(cols).fill(null)
+      );
 
-        // Apply gentle buoyant vertical micro-bobbing even while cruising
-        fish.pos.addScaledVector(fish.vel, dt);
-        fish.pos.y += Math.sin(elapsed * 2.0 + idx * 1.4) * 0.015 * dt;
+      const putCell = (
+        c: number,
+        r: number,
+        char: string,
+        color: string,
+        alpha = 1,
+        glow = 0.7
+      ) => {
+        if (r < 0 || r >= rows || c < 0 || c >= cols || char === ' ') return;
+        grid[r][c] = { char, color, alpha, glow };
+      };
 
-        // Hard clamp inside glass walls as fail-safe
-        fish.pos.x = Math.max(-bounds.halfW * 0.94, Math.min(bounds.halfW * 0.94, fish.pos.x));
-        fish.pos.y = Math.max(bounds.seabedY + 0.18, Math.min(bounds.waterlineY - 0.06, fish.pos.y));
-        fish.pos.z = Math.max(bounds.minZ, Math.min(bounds.maxZ, fish.pos.z));
+      // Layer A: Subtle Substrate (bottom row)
+      const floorGlyphs = ['_', '.', '_', ':', '_', ','];
+      for (let c = 0; c < cols; c++) {
+        const ch = floorGlyphs[(c * 7 + 3) % floorGlyphs.length];
+        putCell(c, rows - 1, ch, cfg.substrate, 0.78, 0.25);
+      }
 
-        // 6) Smooth 3D Orientation (Facing velocity without jarring teleport flips)
-        const speedMag = fish.vel.length();
-        const planarSpeed = Math.hypot(fish.vel.x, fish.vel.z);
-        if (planarSpeed > 0.06) {
-          // Bias fish slightly toward front camera (+z) when turning so turn is smooth 3D curve
-          fish.targetYaw = Math.atan2(-fish.vel.z, fish.vel.x);
-          fish.yaw = lerpAngle(fish.yaw, fish.targetYaw, Math.min(1, dt * (fish.template.turnRate * 1.8)));
-        }
-        const targetPitch = Math.max(-0.55, Math.min(0.55, Math.atan2(fish.vel.y, Math.max(0.25, planarSpeed))));
-        fish.pitch += (targetPitch - fish.pitch) * Math.min(1, dt * 5);
-
-        // Subtle bank into turns
-        const yawDiff = ((fish.targetYaw - fish.yaw + Math.PI) % (Math.PI * 2)) - Math.PI;
-        const targetRoll = Math.max(-0.3, Math.min(0.3, yawDiff * 0.35));
-        fish.roll += (targetRoll - fish.roll) * Math.min(1, dt * 4);
-
-        // Orient mesh (+X in local mesh coordinates faces swimming velocity direction)
-        fish.group.rotation.order = 'YXZ';
-        fish.group.rotation.y = fish.yaw;
-        fish.group.rotation.z = fish.pitch;
-        fish.group.rotation.x = fish.roll;
-
-        // Tail wag frequency dynamically scales with swim velocity + subtle idle flutter
-        const wagFreq = 4.2 + speedMag * 5.8;
-        fish.tailPhase += dt * wagFreq * motionScale;
-        fish.tailGroup.rotation.y = Math.sin(fish.tailPhase) * (0.28 + Math.min(0.25, speedMag * 0.12));
-
-        if (fish.finGroup) {
-          fish.finGroup.rotation.x = Math.sin(fish.tailPhase * 0.85) * 0.25;
+      // Layer B: Swaying Aquatic Plants rendered as ASCII/pixel glyphs
+      for (const plant of sim.plants) {
+        const pColor = cfg.plantColors[plant.colorIdx];
+        for (let seg = 1; seg <= plant.height; seg++) {
+          const r = rows - 1 - seg;
+          if (r <= 1) break;
+          const heightRatio = seg / plant.height;
+          const sway = Math.round(Math.sin(sim.time * 0.55 + plant.phase - seg * 0.45) * 0.65 * heightRatio);
+          const col = clamp(plant.baseCol + sway, 1, cols - 2);
+          let ch = '|';
+          if (seg === plant.height) {
+            ch = sway >= 0 ? '*' : '+';
+          } else if (seg % 2 === 1) {
+            ch = sway > 0 ? ')' : '(';
+          } else {
+            ch = sway < 0 ? '/' : '\\';
+          }
+          putCell(col, r, ch, pColor, 0.84, 0.45);
         }
       }
 
-      renderer.render(scene, camera);
+      // Layer C: Subtle Waterline (row 0) + Surface Feed Ripples
+      const waveStep = Math.floor(sim.time * 1.1);
+      const wavePattern = ['~', '~', '-', '~', '≈', '~', '-', '.'];
+      for (let c = 0; c < cols; c++) {
+        const ch = wavePattern[(c + waveStep) % wavePattern.length];
+        putCell(c, 0, ch, cfg.waterline, 0.76, 0.45);
+      }
+      for (const rip of sim.ripples) {
+        const progress = rip.age / rip.maxAge;
+        const spread = Math.round(1 + progress * 4);
+        const ripAlpha = Math.max(0.2, 1 - progress);
+        putCell(rip.col - spread, 0, '<', cfg.foodColor, ripAlpha, 0.75);
+        putCell(rip.col + spread, 0, '>', cfg.foodColor, ripAlpha, 0.75);
+        if (spread > 1) {
+          putCell(rip.col, 0, progress < 0.5 ? 'v' : '~', cfg.foodColor, ripAlpha, 0.75);
+        }
+      }
+
+      // Layer D: Tiny ASCII Bubbles
+      for (const bub of sim.bubbles) {
+        const r = Math.round(bub.row);
+        const wobble = Math.round(Math.sin(sim.time * 1.2 + bub.wobblePhase) * 0.55);
+        const c = clamp(Math.round(bub.col + wobble), 1, cols - 2);
+        const ch = bub.row > rows * 0.65 ? '.' : bub.row > rows * 0.3 ? 'o' : '°';
+        putCell(c, r, ch, cfg.bubbleColor, 0.85, 0.45);
+      }
+
+      // Layer E: Food Pellets
+      for (const p of sim.pellets) {
+        if (p.eaten) continue;
+        const ch = Math.floor(sim.time * 3 + p.id) % 2 === 0 ? '*' : '•';
+        putCell(Math.round(p.col), Math.round(p.row), ch, cfg.foodColor, 0.96, 0.85);
+      }
+
+      // Layer F: ASCII Fish sorted back-to-front by zOrder
+      const sortedFish = [...sim.fishes].sort((a, b) => a.spec.zOrder - b.spec.zOrder);
+      for (const fish of sortedFish) {
+        const sprite = fish.facingRight ? fish.spec.rightSprite : fish.spec.leftSprite;
+        const ox = clamp(Math.round(fish.x), 0, Math.max(0, cols - fish.spec.width));
+        const subtleIdleBob = fish.isPaused ? Math.round(Math.sin(fish.bobPhase) * 0.35) : 0;
+        const oy = clamp(Math.round(fish.y) + subtleIdleBob, 1, Math.max(1, rows - fish.spec.height - 1));
+
+        for (let sr = 0; sr < sprite.chars.length; sr++) {
+          const line = sprite.chars[sr];
+          const roleLine = sprite.roles[sr] || '';
+          for (let sc = 0; sc < line.length; sc++) {
+            const ch = line[sc];
+            if (ch === ' ') continue;
+            const role = roleLine[sc] || '1';
+            const color = resolveFishRoleColor(fish.spec.species, role, cfg);
+            putCell(ox + sc, oy + sr, ch, color, 0.96, role === '3' ? 1.05 : 0.85);
+          }
+        }
+      }
+
+      // 3. Paint lit ASCII characters onto the physical LED matrix grid
+      const fontSize = Math.max(8, Math.round(cellH * 0.88));
+      ctx.font = `700 ${fontSize}px "JetBrains Mono", "Fira Code", "Cascadia Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+
+      for (let r = 0; r < rows; r++) {
+        const py = offsetY + r * cellH;
+        for (let c = 0; c < cols; c++) {
+          const cell = grid[r][c];
+          if (!cell) continue;
+          const px = offsetX + c * cellW;
+
+          // Subtle LED cell phosphor pad illumination behind the active glyph
+          ctx.shadowBlur = 0;
+          ctx.fillStyle = hexOrCssToRgba(cell.color, 0.11 * cell.alpha);
+          ctx.fillRect(px + 0.5, py + 0.5, cellW - 1, cellH - 1);
+
+          // Crisp glowing monospace character glyph
+          ctx.globalAlpha = cell.alpha;
+          ctx.fillStyle = cell.color;
+          const blur = Math.min(6, cfg.glowBlur * cell.glow);
+          if (blur > 0) {
+            ctx.shadowColor = cell.color;
+            ctx.shadowBlur = blur;
+          }
+          ctx.fillText(cell.char, px + cellW * 0.5, py + cellH * 0.54);
+        }
+      }
+
+      ctx.globalAlpha = 1;
+      ctx.shadowBlur = 0;
     };
 
-    animate();
+    // Throttled calm matrix cadence (~10 FPS saves CPU & enhances retro LED feel)
+    const FRAME_INTERVAL_MS = 100;
+    let rafId = 0;
+    let lastSimTime = performance.now();
+    let lastPaintTime = 0;
 
-    // Responsive ResizeObserver
-    const handleResize = () => {
-      if (!container) return;
-      const w = Math.max(container.clientWidth, 160);
-      const h = Math.max(container.clientHeight, 110);
-      camera.aspect = w / h;
-      camera.updateProjectionMatrix();
-      renderer.setSize(w, h);
-      bounds = computeTankBounds(camera);
+    const tick = (now: number) => {
+      rafId = requestAnimationFrame(tick);
+      if (now - lastPaintTime < FRAME_INTERVAL_MS && lastPaintTime !== 0) return;
+
+      const dt = Math.min(0.25, Math.max(0.01, (now - lastSimTime) / 1000));
+      lastSimTime = now;
+      lastPaintTime = now;
+
+      stepSimulation(dt);
+      renderFrame();
     };
 
-    const resizeObs =
-      typeof ResizeObserver !== 'undefined' ? new ResizeObserver(handleResize) : null;
-    resizeObs?.observe(container);
-    window.addEventListener('resize', handleResize);
+    // Initial immediate paint
+    renderFrame();
+    rafId = requestAnimationFrame(tick);
 
     return () => {
-      cancelAnimationFrame(animId);
-      resizeObs?.disconnect();
-      window.removeEventListener('resize', handleResize);
-      feedTriggerRef.current = null;
-      for (const p of particles) {
-        (p.mesh.material as THREE.Material).dispose();
-      }
-      for (const r of ripples) {
-        (r.mesh.material as THREE.Material).dispose();
-      }
-      for (const d of disposables) {
-        d.dispose();
-      }
-      renderer.dispose();
-      if (renderer.domElement.parentElement === container) {
-        container.removeChild(renderer.domElement);
-      }
+      cancelAnimationFrame(rafId);
+      resizeObserver?.disconnect();
+      window.removeEventListener('resize', handleWinResize);
+      motionMq?.removeEventListener?.('change', handleMotionChange);
+      if (feedPulseTimerRef.current) window.clearTimeout(feedPulseTimerRef.current);
     };
-  }, []);
+  }, [computeBounds, initLayout]);
 
   const handlePointerFeed = (e: React.PointerEvent<HTMLDivElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
-    if (!rect.width || !rect.height) return;
-    const normX = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-    const normY = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
-    feedTriggerRef.current?.(normX, normY);
+    if (!rect.width) return;
+    const normX = clamp((e.clientX - rect.left) / rect.width, 0.05, 0.95);
+    dropFoodAt(normX);
   };
-
-  if (webglFailed) {
-    return <Fallback2DAquarium theme={theme} onFoodDropped={onFoodDropped} />;
-  }
 
   return (
     <div
@@ -1062,164 +995,54 @@ export default function DigitalAquarium({
       onKeyDown={(e) => {
         if (e.key === 'Enter' || e.key === ' ') {
           e.preventDefault();
-          feedTriggerRef.current?.(0.35 + Math.random() * 0.3, 0.25);
+          dropFoodAt(0.32 + Math.random() * 0.36);
         }
       }}
-      className={`relative w-full h-full min-h-[155px] rounded-2xl overflow-hidden cursor-crosshair select-none touch-manipulation transition-all ${
-        theme === 'light'
-          ? 'border border-cyan-500/35 shadow-[inset_0_0_24px_rgba(6,182,212,0.18)]'
-          : 'border border-cyan-400/20 shadow-[inset_0_0_24px_rgba(34,211,238,0.12)]'
-      }`}
-      style={{ backgroundColor: '#020813' }}
+      className="relative w-full h-full min-h-[155px] rounded-2xl overflow-hidden cursor-crosshair select-none touch-manipulation transition-all"
+      style={{
+        backgroundColor: aquariumConfig.matrixBg,
+        border: `1px solid ${aquariumConfig.matrixBezelBorder}`,
+        boxShadow:
+          theme === 'light'
+            ? 'inset 0 0 18px rgba(0, 0, 0, 0.45), 0 2px 10px rgba(15, 23, 42, 0.14)'
+            : 'inset 0 0 22px rgba(0, 0, 0, 0.55)',
+      }}
     >
-      {/* WebGL Three.js Canvas Mount */}
-      <div ref={containerRef} className="w-full h-full" />
+      {/* Pure 2D ASCII LED-Matrix Canvas */}
+      <div ref={containerRef} id="aquarium-canvas-mount" className="w-full h-full">
+        <canvas ref={canvasRef} className="w-full h-full block" />
+      </div>
 
-      {/* Subtle Pixel LED Grid Overlay matching Reference Video */}
+      {/* Subtle Matrix Display Surface Sheen */}
       <div
-        className="pointer-events-none absolute inset-0 opacity-20"
+        className="pointer-events-none absolute top-0 inset-x-0 h-3"
         style={{
-          backgroundImage:
-            'radial-gradient(rgba(34, 211, 238, 0.28) 1px, transparent 1px)',
-          backgroundSize: '8px 8px',
+          background: `linear-gradient(180deg, ${hexOrCssToRgba(
+            aquariumConfig.waterline,
+            0.14
+          )} 0%, transparent 100%)`,
         }}
       />
 
-      {/* Subtle Water Surface Glass Reflection */}
+      {/* Interactive Status Pill */}
       <div
-        className="pointer-events-none absolute top-0 inset-x-0 h-4"
+        className="pointer-events-none absolute bottom-2 right-2.5 flex items-center space-x-1.5 px-2 py-0.5 rounded-full bg-black/65 border backdrop-blur-md text-[10px] font-mono"
         style={{
-          background:
-            'linear-gradient(180deg, rgba(34, 211, 238, 0.22) 0%, transparent 100%)',
+          borderColor: aquariumConfig.matrixBezelBorder,
+          color: aquariumConfig.waterline,
         }}
-      />
-
-      {/* Bottom Interactive Hint Pill */}
-      <div className="pointer-events-none absolute bottom-2 right-2.5 flex items-center space-x-1 px-2 py-0.5 rounded-full bg-black/55 border border-cyan-400/25 backdrop-blur-md text-[10px] font-mono text-cyan-200/90">
+      >
         <span
-          className={`w-1.5 h-1.5 rounded-full transition-transform duration-300 ${
-            recentFeedPulse ? 'bg-amber-300 scale-150' : 'bg-cyan-400'
-          }`}
+          className="w-1.5 h-1.5 rounded-full transition-transform duration-300"
+          style={{
+            backgroundColor: recentFeedPulse
+              ? aquariumConfig.foodColor
+              : aquariumConfig.waterline,
+            transform: recentFeedPulse ? 'scale(1.45)' : 'scale(1)',
+          }}
         />
         <span>{recentFeedPulse ? 'Pellets dropped!' : 'Tap to feed'}</span>
       </div>
-    </div>
-  );
-}
-
-/**
- * Pure 2D Canvas Failsafe Fallback if WebGL Context is Unavailable
- */
-function Fallback2DAquarium({
-  theme,
-  onFoodDropped,
-}: {
-  theme: 'dark' | 'light';
-  onFoodDropped?: () => void;
-}) {
-  const canvasRef = useRef<HTMLCanvasElement>(null);
-  const pelletsRef = useRef<{ x: number; y: number; vy: number }[]>([]);
-
-  useEffect(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-
-    const fishes = [
-      { x: 0.3, y: 0.45, vx: 0.08, vy: 0.01, color: '#38bdf8', accent: '#facc15', size: 12 },
-      { x: 0.65, y: 0.35, vx: -0.1, vy: 0.02, color: '#f97316', accent: '#fff7ed', size: 9 },
-      { x: 0.5, y: 0.65, vx: 0.11, vy: -0.015, color: '#34d399', accent: '#a3e635', size: 8 },
-    ];
-
-    let raf = 0;
-    let last = performance.now();
-
-    const loop = (now: number) => {
-      raf = requestAnimationFrame(loop);
-      const dt = Math.min(0.05, (now - last) / 1000);
-      last = now;
-      const w = canvas.width;
-      const h = canvas.height;
-
-      ctx.fillStyle = '#020813';
-      ctx.fillRect(0, 0, w, h);
-
-      // Cyan waterline & substrate
-      ctx.fillStyle = '#22d3ee';
-      ctx.fillRect(0, 6, w, 3);
-      ctx.fillStyle = '#0891b2';
-      ctx.fillRect(0, h - 14, w, 14);
-
-      // Seaweed stalks
-      ctx.fillStyle = '#22c55e';
-      [0.12, 0.85].forEach((rx, idx) => {
-        for (let s = 0; s < 8; s++) {
-          const sx = rx * w + Math.sin(now * 0.002 + idx + s * 0.5) * 3;
-          ctx.fillRect(sx, h - 18 - s * 10, 5, 8);
-        }
-      });
-
-      // Pellets
-      pelletsRef.current = pelletsRef.current.filter((p) => {
-        p.y += p.vy * dt;
-        ctx.fillStyle = '#fbbf24';
-        ctx.fillRect(p.x * w - 2, p.y * h - 2, 4, 4);
-        return p.y < 0.9;
-      });
-
-      // Fish
-      for (const f of fishes) {
-        if (pelletsRef.current.length > 0) {
-          const target = pelletsRef.current[0];
-          const dx = target.x - f.x;
-          const dy = target.y - f.y;
-          const dist = Math.hypot(dx, dy);
-          if (dist < 0.04) {
-            pelletsRef.current.shift();
-          } else {
-            f.vx += (dx / dist) * 0.35 * dt;
-            f.vy += (dy / dist) * 0.35 * dt;
-          }
-        }
-        const spd = Math.hypot(f.vx, f.vy);
-        if (spd > 0.22) {
-          f.vx = (f.vx / spd) * 0.22;
-          f.vy = (f.vy / spd) * 0.22;
-        }
-        f.x += f.vx * dt;
-        f.y += f.vy * dt;
-        if (f.x < 0.06 || f.x > 0.94) f.vx *= -1;
-        if (f.y < 0.14 || f.y > 0.82) f.vy *= -1;
-
-        ctx.fillStyle = f.color;
-        ctx.fillRect(f.x * w - f.size * 0.5, f.y * h - f.size * 0.3, f.size, f.size * 0.6);
-        ctx.fillStyle = f.accent;
-        const tailX = f.vx >= 0 ? f.x * w - f.size * 0.75 : f.x * w + f.size * 0.45;
-        ctx.fillRect(tailX, f.y * h - f.size * 0.25, f.size * 0.3, f.size * 0.5);
-      }
-    };
-
-    raf = requestAnimationFrame(loop);
-    return () => cancelAnimationFrame(raf);
-  }, []);
-
-  return (
-    <div
-      onPointerDown={(e) => {
-        const rect = e.currentTarget.getBoundingClientRect();
-        pelletsRef.current.push({
-          x: (e.clientX - rect.left) / rect.width,
-          y: 0.08,
-          vy: 0.18,
-        });
-        onFoodDropped?.();
-      }}
-      className={`relative w-full h-full min-h-[155px] rounded-2xl overflow-hidden cursor-crosshair ${
-        theme === 'light' ? 'border border-cyan-500/35' : 'border border-cyan-400/20'
-      }`}
-    >
-      <canvas ref={canvasRef} width={320} height={180} className="w-full h-full block" />
     </div>
   );
 }

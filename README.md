@@ -65,7 +65,7 @@ ZenClock is structured into cohesive, concurrently active modules:
 | Module | Core Capabilities | Highlights |
 | :--- | :--- | :--- |
 | **⏳ Master Focus Suite** | Custom countdown, Pomodoro (25m), Deep Work (50m), Short Break (5m), Long Break (15m) | 4 switchable layouts (Zen, Studio, Cyber, Spatial), 7 quick add presets, 4-stage cycle dots |
-| **🐠 LED Pixel Aquarium & Wisdom Feed** | Pure 2D ASCII LED-matrix aquarium by default with flip toggle to 100 book-inspired wisdom entries | Monospace character-grid fish (shark, angelfish, clownfish, tang, minnows), slow calm territorial drifting, click/tap-to-feed ripples, optional water audio, prev/next/random/60s wisdom controls |
+| **🐠 LED Pixel Aquarium & Wisdom Feed** | Pure 2D ASCII LED-matrix aquarium by default with flip toggle to 100 book-inspired wisdom entries | Monospace character-grid small fish (clownfish, tang, moonfish, neon minnows), slow calm territorial drifting, click/tap-to-feed ripples, optional water audio, prev/next/random/60s wisdom controls |
 | **📊 Real Focus Analytics** | Tracks genuinely completed focus sessions, daily/7-day totals, streaks, and session history | Zero fabricated data, clean empty state for new users, `localStorage` persistence (`zenclock_analytics_v1`) |
 | **🕰️ Live Observatory** | Synchronized analog timepiece with continuous SVG clockface | Smooth continuous sweep second hand, 12H/24H toggle, date window, IANA timezone |
 | **⏱️ Chronograph & Laps** | Millisecond-precision split stopwatch | Infinite lap list, fastest (green) / slowest (red) split tagging, 1-click clipboard copy |

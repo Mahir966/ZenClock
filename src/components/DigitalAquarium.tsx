@@ -21,7 +21,7 @@ interface AsciiSprite {
 
 interface FishSpec {
   id: string;
-  species: 'shark' | 'angel' | 'clown' | 'tang' | 'minnow';
+  species: 'moon' | 'clown' | 'tang' | 'neon' | 'minnow' | 'fry';
   rightSprite: AsciiSprite;
   leftSprite: AsciiSprite;
   width: number;
@@ -116,74 +116,32 @@ function flipSprite(sprite: AsciiSprite): AsciiSprite {
 }
 
 /**
- * Recognizable multi-line & single-line ASCII fish sprites aligned on a strict monospace grid.
+ * Recognizable compact/small ASCII fish sprites aligned on a strict monospace grid.
  * Roles: '1'=primary, '2'=stripe/belly, '3'=eye, '4'=fin/tail accent.
  */
-const SHARK_LEFT: AsciiSprite = {
+const MOON_RIGHT: AsciiSprite = {
   chars: [
-    '        _/|        ',
-    '       /  |      /|',
-    "  .---/   '-----/| ",
-    ' <  @    >>>  ===< ',
-    '  \\_v^v____  ___\\| ',
-    '       \\_/ \\/    \\|',
+    '  /|  ',
+    '>=@ > ',
+    '  \\|  ',
   ],
   roles: [
-    '        111        ',
-    '       1  1      11',
-    '  11111   11111111 ',
-    ' 1  3    444  1111 ',
-    '  222222222  22211 ',
-    '       222 22    11',
-  ],
-};
-
-const SHARK_RIGHT: AsciiSprite = {
-  chars: [
-    '        |\\         ',
-    '|\\      | \\        ',
-    " |\\-----'  \\----.  ",
-    ' >===  <<<    @  > ',
-    ' |/___  ____v^v_/  ',
-    '|/    \\/ \\_/       ',
-  ],
-  roles: [
-    '        11         ',
-    '11      1 1        ',
-    ' 11111111  11111   ',
-    ' 1111  444    3  1 ',
-    ' 11222  222222222  ',
-    '11    22 222       ',
-  ],
-};
-
-const ANGEL_RIGHT: AsciiSprite = {
-  chars: [
-    '   _/|  ',
-    '\\ / |.  ',
-    ' >==@ > ',
-    "/ \\ |'  ",
-    '   \\|   ',
-  ],
-  roles: [
-    '   444  ',
-    '4 1 11  ',
-    ' 4223 1 ',
-    '4 1 11  ',
-    '   44   ',
+    '  44  ',
+    '413 1 ',
+    '  44  ',
   ],
 };
 
 const CLOWN_RIGHT: AsciiSprite = {
   chars: [
-    '  ,||--. ',
-    '>< || o)>',
-    "  '||--' ",
+    ' ,|-. ',
+    '><|o)>',
+    " '|-' ",
   ],
   roles: [
-    '  122111 ',
-    '41 22 134',
-    '  122111 ',
+    ' 1211 ',
+    '412341',
+    ' 1211 ',
   ],
 };
 
@@ -202,98 +160,118 @@ const TANG_RIGHT: AsciiSprite = {
 
 const MINNOW_RIGHT: AsciiSprite = {
   chars: ['><((o>'],
-  roles: ['411131'],
+  roles: ['412131'],
+};
+
+const FRY_RIGHT: AsciiSprite = {
+  chars: ['><o>'],
+  roles: ['4131'],
 };
 
 const FISH_SPECS: FishSpec[] = [
   {
-    id: 'shark-hero',
-    species: 'shark',
-    leftSprite: SHARK_LEFT,
-    rightSprite: SHARK_RIGHT,
-    width: 19,
-    height: 6,
-    homeXNorm: 0.54,
-    homeYNorm: 0.50,
-    zoneRadiusXNorm: 0.16,
+    id: 'moon-upper-left',
+    species: 'moon',
+    leftSprite: flipSprite(MOON_RIGHT),
+    rightSprite: MOON_RIGHT,
+    width: 6,
+    height: 3,
+    homeXNorm: 0.21,
+    homeYNorm: 0.23,
+    zoneRadiusXNorm: 0.10,
     zoneRadiusYNorm: 0.06,
-    driftSpeed: 0.9,
-    feedSpeed: 1.75,
+    driftSpeed: 0.65,
+    feedSpeed: 1.5,
     zOrder: 3,
   },
   {
-    id: 'angel-left',
-    species: 'angel',
-    leftSprite: flipSprite(ANGEL_RIGHT),
-    rightSprite: ANGEL_RIGHT,
-    width: 8,
-    height: 5,
-    homeXNorm: 0.21,
-    homeYNorm: 0.26,
-    zoneRadiusXNorm: 0.09,
+    id: 'neon-mid-left',
+    species: 'neon',
+    leftSprite: flipSprite(MINNOW_RIGHT),
+    rightSprite: MINNOW_RIGHT,
+    width: 6,
+    height: 1,
+    homeXNorm: 0.36,
+    homeYNorm: 0.48,
+    zoneRadiusXNorm: 0.12,
     zoneRadiusYNorm: 0.07,
-    driftSpeed: 0.7,
-    feedSpeed: 1.55,
+    driftSpeed: 0.72,
+    feedSpeed: 1.65,
     zOrder: 2,
   },
   {
-    id: 'clown-right',
-    species: 'clown',
-    leftSprite: flipSprite(CLOWN_RIGHT),
-    rightSprite: CLOWN_RIGHT,
-    width: 9,
+    id: 'tang-mid-right',
+    species: 'tang',
+    leftSprite: flipSprite(TANG_RIGHT),
+    rightSprite: TANG_RIGHT,
+    width: 6,
     height: 3,
-    homeXNorm: 0.78,
-    homeYNorm: 0.74,
-    zoneRadiusXNorm: 0.10,
+    homeXNorm: 0.69,
+    homeYNorm: 0.49,
+    zoneRadiusXNorm: 0.11,
     zoneRadiusYNorm: 0.07,
-    driftSpeed: 0.65,
+    driftSpeed: 0.64,
     feedSpeed: 1.5,
     zOrder: 4,
   },
   {
-    id: 'tang-reef',
+    id: 'tang-lower-left',
     species: 'tang',
     leftSprite: flipSprite(TANG_RIGHT),
     rightSprite: TANG_RIGHT,
     width: 6,
     height: 3,
     homeXNorm: 0.22,
-    homeYNorm: 0.72,
-    zoneRadiusXNorm: 0.09,
-    zoneRadiusYNorm: 0.07,
-    driftSpeed: 0.68,
-    feedSpeed: 1.55,
+    homeYNorm: 0.73,
+    zoneRadiusXNorm: 0.10,
+    zoneRadiusYNorm: 0.06,
+    driftSpeed: 0.62,
+    feedSpeed: 1.48,
     zOrder: 4,
   },
   {
-    id: 'minnow-upper-1',
+    id: 'clown-lower-right',
+    species: 'clown',
+    leftSprite: flipSprite(CLOWN_RIGHT),
+    rightSprite: CLOWN_RIGHT,
+    width: 6,
+    height: 3,
+    homeXNorm: 0.78,
+    homeYNorm: 0.74,
+    zoneRadiusXNorm: 0.10,
+    zoneRadiusYNorm: 0.06,
+    driftSpeed: 0.62,
+    feedSpeed: 1.45,
+    zOrder: 4,
+  },
+  {
+    id: 'minnow-upper-center',
     species: 'minnow',
     leftSprite: flipSprite(MINNOW_RIGHT),
     rightSprite: MINNOW_RIGHT,
     width: 6,
     height: 1,
-    homeXNorm: 0.78,
-    homeYNorm: 0.17,
-    zoneRadiusXNorm: 0.10,
+    homeXNorm: 0.56,
+    homeYNorm: 0.19,
+    zoneRadiusXNorm: 0.11,
     zoneRadiusYNorm: 0.05,
-    driftSpeed: 0.85,
-    feedSpeed: 1.8,
+    driftSpeed: 0.78,
+    feedSpeed: 1.7,
     zOrder: 1,
   },
   {
-    id: 'minnow-upper-2',
-    species: 'minnow',
-    leftSprite: flipSprite(MINNOW_RIGHT),
-    rightSprite: MINNOW_RIGHT,
-    width: 6,
+    id: 'fry-upper-right',
+    species: 'fry',
+    leftSprite: flipSprite(FRY_RIGHT),
+    rightSprite: FRY_RIGHT,
+    width: 4,
     height: 1,
-    homeXNorm: 0.83,
-    homeYNorm: 0.23,
+    homeXNorm: 0.80,
+    homeYNorm: 0.24,
     zoneRadiusXNorm: 0.10,
     zoneRadiusYNorm: 0.05,
-    driftSpeed: 0.78,
-    feedSpeed: 1.75,
+    driftSpeed: 0.75,
+    feedSpeed: 1.7,
     zOrder: 1,
   },
 ];
@@ -329,15 +307,15 @@ function resolveFishRoleColor(
   cfg: AquariumLedConfig
 ): string {
   switch (species) {
-    case 'shark':
-      if (roleChar === '2') return cfg.sharkBelly;
-      if (roleChar === '3') return cfg.sharkEye;
-      if (roleChar === '4') return cfg.sharkTop;
-      return cfg.sharkTop;
-    case 'angel':
+    case 'moon':
       if (roleChar === '2' || roleChar === '4') return cfg.angelFin;
       if (roleChar === '3') return cfg.sharkEye;
       return cfg.angelBody;
+    case 'neon':
+      if (roleChar === '2') return cfg.sharkBelly;
+      if (roleChar === '3') return cfg.sharkEye;
+      if (roleChar === '4') return cfg.waterline;
+      return cfg.sharkTop;
     case 'clown':
       if (roleChar === '2') return cfg.clownStripe;
       if (roleChar === '3') return cfg.sharkEye;
@@ -347,8 +325,13 @@ function resolveFishRoleColor(
       if (roleChar === '4') return cfg.angelFin;
       return cfg.schoolColors[1];
     case 'minnow':
+      if (roleChar === '2') return cfg.sharkBelly;
       if (roleChar === '3') return cfg.sharkEye;
       if (roleChar === '4') return cfg.waterline;
+      return cfg.schoolColors[0];
+    case 'fry':
+      if (roleChar === '3') return cfg.sharkEye;
+      if (roleChar === '4') return cfg.angelFin;
       return cfg.schoolColors[0];
   }
 }

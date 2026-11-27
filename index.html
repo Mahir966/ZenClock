@@ -1592,73 +1592,31 @@
       const flipLine = (s) => s.split('').reverse().map(c => FLIP_CH[c] || c).join('');
       const flipSp = (sp) => ({ chars: sp.chars.map(flipLine), roles: sp.roles.map(r => r.split('').reverse().join('')) });
 
-      const SHARK_L = {
-        chars: [
-          '        _/|        ',
-          '       /  |      /|',
-          "  .---/   '-----/| ",
-          ' <  @    >>>  ===< ',
-          '  ' + BS + '_v^v____  ___' + BS + '| ',
-          '       ' + BS + '_/ ' + BS + '/    ' + BS + '|'
-        ],
-        roles: [
-          '        111        ',
-          '       1  1      11',
-          '  11111   11111111 ',
-          ' 1  3    444  1111 ',
-          '  222222222  22211 ',
-          '       222 22    11'
-        ]
-      };
-      const SHARK_R = {
-        chars: [
-          '        |' + BS + '         ',
-          '|' + BS + '      | ' + BS + '        ',
-          ' |' + BS + "-----'  " + BS + '----.  ',
-          ' >===  <<<    @  > ',
-          ' |/___  ____v^v_/  ',
-          '|/    ' + BS + '/ ' + BS + '_/       '
-        ],
-        roles: [
-          '        11         ',
-          '11      1 1        ',
-          ' 11111111  11111   ',
-          ' 1111  444    3  1 ',
-          ' 11222  222222222  ',
-          '11    22 222       '
-        ]
-      };
-      const ANGEL_R = {
-        chars: ['   _/|  ', BS + ' / |.  ', ' >==@ > ', "/ " + BS + " |'  ", '   ' + BS + '|   '],
-        roles: ['   444  ', '4 1 11  ', ' 4223 1 ', '4 1 11  ', '   44   ']
-      };
-      const CLOWN_R = {
-        chars: ['  ,||--. ', '>< || o)>', "  '||--' "],
-        roles: ['  122111 ', '41 22 134', '  122111 ']
-      };
-      const TANG_R = {
-        chars: [' ,--. ', '>< o)>', " '--' "],
-        roles: [' 1111 ', '41 341', ' 1111 ']
-      };
-      const MINNOW_R = { chars: ['><((o>'], roles: ['411131'] };
+      const MOON_R = { chars: ['  /|  ', '>=@ > ', '  ' + BS + '|  '], roles: ['  44  ', '413 1 ', '  44  '] };
+      const CLOWN_R = { chars: [' ,|-. ', '><|o)>', " '|-' "], roles: [' 1211 ', '412341', ' 1211 '] };
+      const TANG_R = { chars: [' ,--. ', '>< o)>', " '--' "], roles: [' 1111 ', '41 341', ' 1111 '] };
+      const MINNOW_R = { chars: ['><((o>'], roles: ['412131'] };
+      const FRY_R = { chars: ['><o>'], roles: ['4131'] };
 
       const SPECS = [
-        { id: 'shark', species: 'shark', left: SHARK_L, right: SHARK_R, w: 19, h: 6, hx: 0.54, hy: 0.50, rx: 0.16, ry: 0.06, spd: 0.90, fspd: 1.75, z: 3 },
-        { id: 'angel', species: 'angel', left: flipSp(ANGEL_R), right: ANGEL_R, w: 8, h: 5, hx: 0.21, hy: 0.26, rx: 0.09, ry: 0.07, spd: 0.70, fspd: 1.55, z: 2 },
-        { id: 'clown', species: 'clown', left: flipSp(CLOWN_R), right: CLOWN_R, w: 9, h: 3, hx: 0.78, hy: 0.74, rx: 0.10, ry: 0.07, spd: 0.65, fspd: 1.50, z: 4 },
-        { id: 'tang', species: 'tang', left: flipSp(TANG_R), right: TANG_R, w: 6, h: 3, hx: 0.22, hy: 0.72, rx: 0.09, ry: 0.07, spd: 0.68, fspd: 1.55, z: 4 },
-        { id: 'min1', species: 'minnow', left: flipSp(MINNOW_R), right: MINNOW_R, w: 6, h: 1, hx: 0.78, hy: 0.17, rx: 0.10, ry: 0.05, spd: 0.85, fspd: 1.80, z: 1 },
-        { id: 'min2', species: 'minnow', left: flipSp(MINNOW_R), right: MINNOW_R, w: 6, h: 1, hx: 0.83, hy: 0.23, rx: 0.10, ry: 0.05, spd: 0.78, fspd: 1.75, z: 1 }
+        { id: 'moon', species: 'moon', left: flipSp(MOON_R), right: MOON_R, w: 6, h: 3, hx: 0.21, hy: 0.23, rx: 0.10, ry: 0.06, spd: 0.65, fspd: 1.50, z: 3 },
+        { id: 'neon', species: 'neon', left: flipSp(MINNOW_R), right: MINNOW_R, w: 6, h: 1, hx: 0.36, hy: 0.48, rx: 0.12, ry: 0.07, spd: 0.72, fspd: 1.65, z: 2 },
+        { id: 'tang1', species: 'tang', left: flipSp(TANG_R), right: TANG_R, w: 6, h: 3, hx: 0.69, hy: 0.49, rx: 0.11, ry: 0.07, spd: 0.64, fspd: 1.50, z: 4 },
+        { id: 'tang2', species: 'tang', left: flipSp(TANG_R), right: TANG_R, w: 6, h: 3, hx: 0.22, hy: 0.73, rx: 0.10, ry: 0.06, spd: 0.62, fspd: 1.48, z: 4 },
+        { id: 'clown', species: 'clown', left: flipSp(CLOWN_R), right: CLOWN_R, w: 6, h: 3, hx: 0.78, hy: 0.74, rx: 0.10, ry: 0.06, spd: 0.62, fspd: 1.45, z: 4 },
+        { id: 'min1', species: 'minnow', left: flipSp(MINNOW_R), right: MINNOW_R, w: 6, h: 1, hx: 0.56, hy: 0.19, rx: 0.11, ry: 0.05, spd: 0.78, fspd: 1.70, z: 1 },
+        { id: 'fry1', species: 'fry', left: flipSp(FRY_R), right: FRY_R, w: 4, h: 1, hx: 0.80, hy: 0.24, rx: 0.10, ry: 0.05, spd: 0.75, fspd: 1.70, z: 1 }
       ];
 
       const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
       const rng = (a, b) => a + Math.random() * (b - a);
       const roleColor = (sp, role, cfg) => {
-        if (sp === 'shark') return role === '2' ? cfg.sharkBelly : role === '3' ? cfg.sharkEye : cfg.sharkTop;
-        if (sp === 'angel') return (role === '2' || role === '4') ? cfg.angelFin : role === '3' ? cfg.sharkEye : cfg.angelBody;
+        if (sp === 'moon') return (role === '2' || role === '4') ? cfg.angelFin : role === '3' ? cfg.sharkEye : cfg.angelBody;
+        if (sp === 'neon') return role === '2' ? cfg.sharkBelly : role === '3' ? cfg.sharkEye : role === '4' ? cfg.waterline : cfg.sharkTop;
         if (sp === 'clown') return role === '2' ? cfg.clownStripe : role === '3' ? cfg.sharkEye : cfg.clownPrimary;
         if (sp === 'tang') return role === '3' ? cfg.sharkEye : role === '4' ? cfg.angelFin : cfg.schoolColors[1];
-        return role === '3' ? cfg.sharkEye : role === '4' ? cfg.waterline : cfg.schoolColors[0];
+        if (sp === 'fry') return role === '3' ? cfg.sharkEye : role === '4' ? cfg.angelFin : cfg.schoolColors[0];
+        return role === '2' ? cfg.sharkBelly : role === '3' ? cfg.sharkEye : role === '4' ? cfg.waterline : cfg.schoolColors[0];
       };
       const getBounds = (sp, cols, rows) => {
         const gmc = Math.max(1, cols - sp.w - 1), gmr = Math.max(1, rows - sp.h - 2);

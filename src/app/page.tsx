@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import * as THREE from 'three';
 import confetti from 'canvas-confetti';
 import {
@@ -30,18 +30,30 @@ import {
   Minus,
   X,
   Globe,
-  SkipForward,
-  Quote,
-  TrendingUp,
   Activity,
   Layers,
   Palette,
+  CheckCircle2,
 } from 'lucide-react';
 
-import { DesignStyle, TimerMode, LapItem, PaletteId } from '@/lib/types';
-import { SOUND_DEFINITIONS, DESIGN_STYLES, QUICK_PRESETS, MOTIVATIONAL_QUOTES } from '@/lib/constants';
+import {
+  DesignStyle,
+  TimerMode,
+  LapItem,
+  PaletteId,
+  FocusSessionRecord,
+} from '@/lib/types';
+import { SOUND_DEFINITIONS, DESIGN_STYLES, QUICK_PRESETS } from '@/lib/constants';
 import { PALETTES, PALETTE_LIST, DEFAULT_PALETTE_ID } from '@/lib/palettes';
 import { formatTime, formatStopwatch, splitSeconds, cn, getBanglaDate, getHijriDate } from '@/lib/utils';
+import {
+  loadFocusSessions,
+  recordFocusSession,
+  clearAllFocusSessions,
+  deleteFocusSessionById,
+  computeAnalyticsSummary,
+  isValidFocusCategory,
+} from '@/lib/analytics';
 import {
   playAlarm,
   stopAlarm,
@@ -51,8 +63,12 @@ import {
   playVolumeFeedbackChirp,
   unlockAudio,
 } from '@/lib/audio';
+import { FocusAnalyticsCard } from '@/components/FocusAnalyticsCard';
+import { WisdomAquariumCard } from '@/components/WisdomAquariumCard';
 
-const STORAGE_KEY = 'zenclock_prefs_v3';
+const STORAGE_KEY = 'zenclock_prefs_v4';
+const LEGACY_STORAGE_KEY = 'zenclock_prefs_v3';
+const SSR_FALLBACK_DATE = new Date(Date.UTC(2026, 0, 1, 12, 0, 0));
 
 interface WeatherInfo {
   temp: number;
@@ -71,8 +87,16 @@ const WMO_ICONS: Record<number, string> = {
   95: '⛈️', 96: '⛈️', 99: '⛈️',
 };
 
+const TIMER_MODES: { id: TimerMode; label: string; shortLabel: string; icon: React.ComponentType<{ className?: string }> }[] = [
+  { id: 'countdown', label: 'Custom', shortLabel: 'Custom', icon: Sparkles },
+  { id: 'pomodoro', label: 'Pomodoro (25m)', shortLabel: 'Pomodoro', icon: Flame },
+  { id: 'deep_work', label: 'Deep Work (50m)', shortLabel: 'Deep 50m', icon: Zap },
+  { id: 'short_break', label: 'Short Break (5m)', shortLabel: 'Break 5m', icon: Coffee },
+  { id: 'long_break', label: 'Long Break (15m)', shortLabel: 'Break 15m', icon: Coffee },
+];
+
 export default function ZenClockApp() {
-  // Application Settings & State
+  // Theme & Appearance State
   const [theme, setTheme] = useState<'dark' | 'light'>('dark');
   const [palette, setPalette] = useState<PaletteId>(DEFAULT_PALETTE_ID);
   const [isPaletteMenuOpen, setIsPaletteMenuOpen] = useState(false);
@@ -80,16 +104,19 @@ export default function ZenClockApp() {
   const [selectedSound, setSelectedSound] = useState('custom_alarm_1');
   const [volume, setVolume] = useState(0.85);
   const [isMuted, setIsMuted] = useState(false);
-  const [soundPermissionGranted, setSoundPermissionGranted] = useState(false);
   const [enable3D, setEnable3D] = useState(true);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isCustomPickerOpen, setIsCustomPickerOpen] = useState(false);
+  const [prefsHydrated, setPrefsHydrated] = useState(false);
+
+  // Weather State
   const [weather, setWeather] = useState<WeatherInfo>({
     temp: 24,
     icon: '🌤️',
-    city: 'Sylhet (Local)',
+    city: 'Local Area',
   });
+  const [isWeatherRefreshing, setIsWeatherRefreshing] = useState(false);
 
   // Active Completion Alarm State
   const [isAlarmActive, setIsAlarmActive] = useState(false);
@@ -97,14 +124,17 @@ export default function ZenClockApp() {
 
   // Timer & Study State
   const [timerMode, setTimerMode] = useState<TimerMode>('countdown');
-  const [duration, setDuration] = useState(1500); // 25 mins
+  const [duration, setDuration] = useState(1500); // 25 mins default
   const [remaining, setRemaining] = useState(1500);
   const [isTimerRunning, setIsTimerRunning] = useState(false);
   const [isTimerPaused, setIsTimerPaused] = useState(false);
+  const [elapsedFocusSec, setElapsedFocusSec] = useState(0);
 
-  // Study Session Cycle (Pomodoro)
+  // Pomodoro Cycle Indicator (1..4)
   const [studySessionNumber, setStudySessionNumber] = useState(1);
-  const [completedPomodoros, setCompletedPomodoros] = useState(0);
+
+  // Real Focus Analytics State (Zero fabricated data)
+  const [focusSessions, setFocusSessions] = useState<FocusSessionRecord[]>([]);
 
   // Stopwatch State
   const [swElapsedMs, setSwElapsedMs] = useState(0);
@@ -118,7 +148,7 @@ export default function ZenClockApp() {
   const [smoothSweep, setSmoothSweep] = useState(true);
   const [use24Hour, setUse24Hour] = useState(false);
 
-  // Custom Time Inputs state (Hours, Minutes, Seconds)
+  // Custom Time Inputs
   const [customHours, setCustomHours] = useState(0);
   const [customMinutes, setCustomMinutes] = useState(25);
   const [customSeconds, setCustomSeconds] = useState(0);
@@ -126,75 +156,151 @@ export default function ZenClockApp() {
   // Sound Previewing state
   const [previewingId, setPreviewingId] = useState<string | null>(null);
 
-  // Motivational Quotes State (Cycles every 1 minute)
-  const [quoteIndex, setQuoteIndex] = useState(0);
-  const [quoteFade, setQuoteFade] = useState(true);
-
   // Refs for accurate timing
   const timerTargetEndRef = useRef<number | null>(null);
+  const focusRunStartRef = useRef<number | null>(null);
+  const focusAccumSecRef = useRef<number>(0);
   const swStartTimeRef = useRef<number | null>(null);
   const swAccumulatedRef = useRef<number>(0);
   const swLastLapElapsedRef = useRef<number>(0);
   const swAnimFrameRef = useRef<number | null>(null);
   const threeCanvasRef = useRef<HTMLDivElement>(null);
+  const paletteMenuRef = useRef<HTMLDivElement>(null);
 
-  // Load preferences from localStorage on mount
+  // Sync CSS design tokens dynamically on theme/palette changes
+  const applyThemeAndPaletteTokens = useCallback((nextTheme: 'dark' | 'light', nextPalette: PaletteId) => {
+    if (typeof document === 'undefined') return;
+    const root = document.documentElement;
+    const paletteObj = PALETTES[nextPalette] || PALETTES.midnight;
+    const vars = nextTheme === 'light' ? paletteObj.lightCssVars : paletteObj.cssVars;
+
+    root.classList.toggle('dark', nextTheme === 'dark');
+    root.classList.toggle('light', nextTheme === 'light');
+    root.setAttribute('data-palette', nextPalette);
+
+    Object.entries(vars).forEach(([key, val]) => {
+      root.style.setProperty(key, val);
+    });
+  }, []);
+
+  // Load persisted preferences, weather cache, and real analytics on mount
   useEffect(() => {
     try {
-      const stored = localStorage.getItem(STORAGE_KEY);
-      const savedPalette = localStorage.getItem('zenclock_palette') as PaletteId;
+      const savedPalette = localStorage.getItem('zenclock_palette') as PaletteId | null;
+      const savedTheme = localStorage.getItem('zenclock_theme') as 'dark' | 'light' | null;
+      const storedRaw = localStorage.getItem(STORAGE_KEY) || localStorage.getItem(LEGACY_STORAGE_KEY);
+
+      let initialTheme: 'dark' | 'light' = 'dark';
+      let initialPalette: PaletteId = DEFAULT_PALETTE_ID;
+
+      if (savedTheme === 'light' || savedTheme === 'dark') {
+        initialTheme = savedTheme;
+      } else if (window.matchMedia?.('(prefers-color-scheme: light)').matches) {
+        initialTheme = 'light';
+      }
 
       if (savedPalette && PALETTES[savedPalette]) {
-        setPalette(savedPalette);
-        document.documentElement.setAttribute('data-palette', savedPalette);
-      } else {
-        document.documentElement.setAttribute('data-palette', DEFAULT_PALETTE_ID);
+        initialPalette = savedPalette;
       }
 
-      if (stored) {
-        const p = JSON.parse(stored);
-        if (p.theme) setTheme(p.theme);
-        if (p.palette && PALETTES[p.palette as PaletteId]) {
-          setPalette(p.palette as PaletteId);
-          document.documentElement.setAttribute('data-palette', p.palette);
+      if (storedRaw) {
+        const p = JSON.parse(storedRaw);
+        if (!savedTheme && (p.theme === 'dark' || p.theme === 'light')) initialTheme = p.theme;
+        if (p.palette && PALETTES[p.palette as PaletteId]) initialPalette = p.palette as PaletteId;
+        if (p.designStyle && ['zen', 'studio', 'cyber', 'spatial'].includes(p.designStyle)) {
+          setDesignStyle(p.designStyle);
         }
-        if (p.designStyle) setDesignStyle(p.designStyle);
         if (p.selectedSound) setSelectedSound(p.selectedSound);
-        if (typeof p.volume === 'number') setVolume(p.volume);
+        if (typeof p.volume === 'number' && !isNaN(p.volume)) {
+          const clamped = Math.max(0, Math.min(1, p.volume));
+          setVolume(clamped);
+          updateVolume(clamped, Boolean(p.isMuted));
+        }
         if (typeof p.isMuted === 'boolean') setIsMuted(p.isMuted);
-        if (typeof p.soundPermissionGranted === 'boolean') setSoundPermissionGranted(p.soundPermissionGranted);
         if (typeof p.enable3D === 'boolean') setEnable3D(p.enable3D);
-        if (typeof p.completedPomodoros === 'number') setCompletedPomodoros(p.completedPomodoros);
-      } else {
-        const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
-        setTheme(prefersDark ? 'dark' : 'light');
+        if (typeof p.studySessionNumber === 'number' && p.studySessionNumber >= 1 && p.studySessionNumber <= 4) {
+          setStudySessionNumber(p.studySessionNumber);
+        }
       }
+
+      setTheme(initialTheme);
+      setPalette(initialPalette);
+      applyThemeAndPaletteTokens(initialTheme, initialPalette);
+
+      // Restore cached weather silently
+      const cachedWeather = localStorage.getItem('zenclock_weather');
+      if (cachedWeather) {
+        const cw = JSON.parse(cachedWeather);
+        if (cw && typeof cw.temp === 'number' && cw.city) {
+          setWeather(cw);
+        }
+      }
+
+      // Load real completed focus sessions
+      setFocusSessions(loadFocusSessions());
     } catch {}
-  }, []);
+    setPrefsHydrated(true);
+  }, [applyThemeAndPaletteTokens]);
 
-  // Sync theme with document class
+  // Keep DOM CSS tokens synchronized whenever theme or palette updates
   useEffect(() => {
-    const root = document.documentElement;
-    if (theme === 'dark') {
-      root.classList.add('dark');
-      root.classList.remove('light');
-    } else {
-      root.classList.add('light');
-      root.classList.remove('dark');
-    }
-  }, [theme]);
+    applyThemeAndPaletteTokens(theme, palette);
+    if (!prefsHydrated) return;
+    try {
+      localStorage.setItem('zenclock_theme', theme);
+      localStorage.setItem('zenclock_palette', palette);
+    } catch {}
+  }, [theme, palette, prefsHydrated, applyThemeAndPaletteTokens]);
 
-  // Palette switch handler
   const changePalette = useCallback((id: PaletteId) => {
     setPalette(id);
-    document.documentElement.setAttribute('data-palette', id);
-    try {
-      localStorage.setItem('zenclock_palette', id);
-    } catch {}
   }, []);
 
-  // Save preferences
-  const savePrefs = useCallback(() => {
+  // Keep Audio Engine synchronized cleanly whenever React volume/mute state changes
+  useEffect(() => {
+    if (!prefsHydrated) return;
+    updateVolume(volume, isMuted);
+  }, [volume, isMuted, prefsHydrated]);
+
+  // Shared mute toggle & volume modulation handlers
+  const toggleMute = useCallback(() => {
+    setIsMuted((prev) => {
+      const next = !prev;
+      updateVolume(volume, next);
+      return next;
+    });
+  }, [volume]);
+
+  const handleVolumeChange = useCallback(
+    (rawValue: number, withFeedback: boolean) => {
+      const clamped = Math.max(0, Math.min(1, Number.isFinite(rawValue) ? rawValue : 0.85));
+      unlockAudio();
+      const nextMuted = clamped > 0 && isMuted ? false : isMuted;
+      if (nextMuted !== isMuted) setIsMuted(nextMuted);
+      setVolume(clamped);
+      updateVolume(clamped, nextMuted);
+      if (withFeedback && !nextMuted && clamped > 0) {
+        playVolumeFeedbackChirp();
+      }
+    },
+    [isMuted]
+  );
+
+  // Close palette menu when clicking outside
+  useEffect(() => {
+    if (!isPaletteMenuOpen) return;
+    const handleOutside = (e: PointerEvent) => {
+      if (paletteMenuRef.current && !paletteMenuRef.current.contains(e.target as Node)) {
+        setIsPaletteMenuOpen(false);
+      }
+    };
+    window.addEventListener('pointerdown', handleOutside);
+    return () => window.removeEventListener('pointerdown', handleOutside);
+  }, [isPaletteMenuOpen]);
+
+  // Persist general preferences after hydration
+  useEffect(() => {
+    if (!prefsHydrated) return;
     try {
       localStorage.setItem(
         STORAGE_KEY,
@@ -205,17 +311,12 @@ export default function ZenClockApp() {
           selectedSound,
           volume,
           isMuted,
-          soundPermissionGranted,
           enable3D,
-          completedPomodoros,
+          studySessionNumber,
         })
       );
     } catch {}
-  }, [theme, palette, designStyle, selectedSound, volume, isMuted, soundPermissionGranted, enable3D, completedPomodoros]);
-
-  useEffect(() => {
-    savePrefs();
-  }, [savePrefs]);
+  }, [prefsHydrated, theme, palette, designStyle, selectedSound, volume, isMuted, enable3D, studySessionNumber]);
 
   // Fullscreen change listener
   useEffect(() => {
@@ -234,97 +335,97 @@ export default function ZenClockApp() {
     } catch {}
   };
 
-  // Quotes rotation: rotates every 1 minute (60,000ms)
-  useEffect(() => {
-    const quoteInterval = window.setInterval(() => {
-      setQuoteFade(false);
-      setTimeout(() => {
-        setQuoteIndex((prev) => (prev + 1) % MOTIVATIONAL_QUOTES.length);
-        setQuoteFade(true);
-      }, 300);
-    }, 60000);
-    return () => window.clearInterval(quoteInterval);
-  }, []);
+  // IP-based weather fetch with 3-tier geo fallback + reverse-geocode city + timezone fallback
+  const fetchWeather = useCallback(async () => {
+    setIsWeatherRefreshing(true);
+    let latitude: number | null = null;
+    let longitude: number | null = null;
+    let city: string | null = null;
 
-  // IP-based weather fetch with resilient multi-tier fallbacks
-  useEffect(() => {
-    async function fetchWeather() {
-      let latitude: number | null = null;
-      let longitude: number | null = null;
-      let city: string | null = null;
+    try {
+      const res = await fetch('https://ipwho.is/');
+      if (res.ok) {
+        const data = await res.json();
+        if (data && data.success && data.latitude && data.longitude) {
+          latitude = Number(data.latitude);
+          longitude = Number(data.longitude);
+          city = data.city || data.region || null;
+        }
+      }
+    } catch {}
 
-      // Tier 1: ipwho.is (Fast, CORS friendly, zero challenge blocking)
+    if (!latitude || !longitude) {
       try {
-        const res = await fetch('https://ipwho.is/');
+        const res = await fetch('https://get.geojs.io/v1/ip/geo.json');
         if (res.ok) {
           const data = await res.json();
-          if (data && data.success && data.latitude && data.longitude) {
-            latitude = Number(data.latitude);
-            longitude = Number(data.longitude);
-            city = data.city || data.region || 'Local Area';
+          if (data && data.latitude && data.longitude) {
+            latitude = parseFloat(data.latitude);
+            longitude = parseFloat(data.longitude);
+            city = data.city || data.region || null;
           }
         }
       } catch {}
-
-      // Tier 2: get.geojs.io fallback
-      if (!latitude || !longitude) {
-        try {
-          const res = await fetch('https://get.geojs.io/v1/ip/geo.json');
-          if (res.ok) {
-            const data = await res.json();
-            if (data && data.latitude && data.longitude) {
-              latitude = parseFloat(data.latitude);
-              longitude = parseFloat(data.longitude);
-              city = data.city || data.region || 'Local Area';
-            }
-          }
-        } catch {}
-      }
-
-      // Tier 3: bigdatacloud client fallback
-      if (!latitude || !longitude) {
-        try {
-          const res = await fetch('https://api.bigdatacloud.net/data/reverse-geocode-client');
-          if (res.ok) {
-            const data = await res.json();
-            if (data && data.latitude && data.longitude) {
-              latitude = Number(data.latitude);
-              longitude = Number(data.longitude);
-              city = data.city || data.locality || 'Local Area';
-            }
-          }
-        } catch {}
-      }
-
-      if (!latitude || !longitude) return;
-
-      // Fetch live temperature and weather condition from Open-Meteo
-      try {
-        const weatherRes = await fetch(
-          `https://api.open-meteo.com/v1/forecast?latitude=${latitude}&longitude=${longitude}&current=temperature_2m,weather_code`
-        );
-        if (weatherRes.ok) {
-          const weatherData = await weatherRes.json();
-          const temp = Math.round(weatherData.current.temperature_2m);
-          const code = weatherData.current.weather_code;
-          const icon = WMO_ICONS[code] || '🌤️';
-          const info: WeatherInfo = { temp, icon, city: city || 'Local Area' };
-          setWeather(info);
-          try {
-            localStorage.setItem('zenclock_weather', JSON.stringify(info));
-          } catch {}
-        }
-      } catch {
-        // Keeps existing fallback weather
-      }
     }
 
+    if (!latitude || !longitude || !city) {
+      try {
+        const query =
+          latitude && longitude
+            ? `?latitude=${latitude}&longitude=${longitude}&localityLanguage=en`
+            : '';
+        const res = await fetch(`https://api.bigdatacloud.net/data/reverse-geocode-client${query}`);
+        if (res.ok) {
+          const data = await res.json();
+          if (data) {
+            if (!latitude && data.latitude) latitude = Number(data.latitude);
+            if (!longitude && data.longitude) longitude = Number(data.longitude);
+            if (!city) city = data.city || data.locality || data.principalSubdivision || null;
+          }
+        }
+      } catch {}
+    }
+
+    if (!city && typeof Intl !== 'undefined') {
+      try {
+        const tzPart = Intl.DateTimeFormat().resolvedOptions().timeZone.split('/').pop();
+        if (tzPart) city = tzPart.replace(/_/g, ' ');
+      } catch {}
+    }
+
+    if (!latitude || !longitude) {
+      setIsWeatherRefreshing(false);
+      return;
+    }
+
+    try {
+      const weatherRes = await fetch(
+        `https://api.open-meteo.com/v1/forecast?latitude=${latitude}&longitude=${longitude}&current=temperature_2m,weather_code`
+      );
+      if (weatherRes.ok) {
+        const weatherData = await weatherRes.json();
+        const temp = Math.round(weatherData.current.temperature_2m);
+        const code = weatherData.current.weather_code;
+        const icon = WMO_ICONS[code] || '🌤️';
+        const info: WeatherInfo = { temp, icon, city: city || 'Local Area' };
+        setWeather(info);
+        try {
+          localStorage.setItem('zenclock_weather', JSON.stringify(info));
+        } catch {}
+      }
+    } catch {
+    } finally {
+      setIsWeatherRefreshing(false);
+    }
+  }, []);
+
+  useEffect(() => {
     fetchWeather();
     const interval = setInterval(fetchWeather, 20 * 60 * 1000);
     return () => clearInterval(interval);
-  }, []);
+  }, [fetchWeather]);
 
-  // Stop sound previews when unmounting
+  // Stop audio on unmount
   useEffect(() => {
     return () => {
       stopPreview();
@@ -332,13 +433,37 @@ export default function ZenClockApp() {
     };
   }, []);
 
-  // Dismiss Alarm Alert
   const dismissAlarmAlert = useCallback(() => {
     stopAlarm();
     setIsAlarmActive(false);
   }, []);
 
-  // Timer Tick Engine using timestamp delta
+  // Compute live real-time elapsed focus seconds during active/paused session
+  const getCurrentElapsedFocusSeconds = useCallback(() => {
+    const runningPart =
+      focusRunStartRef.current !== null ? (Date.now() - focusRunStartRef.current) / 1000 : 0;
+    return Math.max(0, Math.round(focusAccumSecRef.current + runningPart));
+  }, []);
+
+  // Log completed real session
+  const commitCompletedFocusSession = useCallback(
+    (mode: TimerMode, plannedSec: number, actualSec: number, type: 'natural' | 'manual_finish') => {
+      if (!isValidFocusCategory(mode)) return;
+      const updated = recordFocusSession({
+        mode,
+        plannedSeconds: plannedSec,
+        actualSeconds: actualSec,
+        completionType: type,
+      });
+      setFocusSessions(updated);
+      if (mode === 'pomodoro') {
+        setStudySessionNumber((n) => (n % 4) + 1);
+      }
+    },
+    []
+  );
+
+  // Timer Tick Engine using absolute timestamp delta (anti-throttle)
   useEffect(() => {
     if (!isTimerRunning) return;
 
@@ -346,31 +471,36 @@ export default function ZenClockApp() {
       if (!timerTargetEndRef.current) return;
       const left = Math.max(0, Math.ceil((timerTargetEndRef.current - Date.now()) / 1000));
       setRemaining(left);
+      setElapsedFocusSec(getCurrentElapsedFocusSeconds());
 
       if (left <= 0) {
         clearInterval(interval);
+        const actualWorked = Math.max(duration, getCurrentElapsedFocusSeconds());
+        focusRunStartRef.current = null;
+        focusAccumSecRef.current = 0;
+        timerTargetEndRef.current = null;
         setIsTimerRunning(false);
         setIsTimerPaused(false);
-        timerTargetEndRef.current = null;
+        setElapsedFocusSec(0);
 
         let msg = "Time's up!";
         if (timerMode === 'pomodoro') {
           msg = `Pomodoro #${studySessionNumber} Complete! Take a break.`;
-          setCompletedPomodoros((p) => p + 1);
-          setStudySessionNumber((n) => (n % 4) + 1);
+          commitCompletedFocusSession('pomodoro', duration, actualWorked, 'natural');
         } else if (timerMode === 'deep_work') {
           msg = 'Deep Work Session Finished! Outstanding focus.';
-          setCompletedPomodoros((p) => p + 2);
-        } else if (timerMode === 'short_break' || timerMode === 'long_break') {
+          commitCompletedFocusSession('deep_work', duration, actualWorked, 'natural');
+        } else if (timerMode === 'countdown') {
+          msg = 'Custom Focus Session Complete!';
+          commitCompletedFocusSession('countdown', duration, actualWorked, 'natural');
+        } else {
           msg = 'Break Finished! Ready to dive back in?';
         }
+
         setAlarmMessage(msg);
         setIsAlarmActive(true);
-
-        // Continuous audio playback (unless muted)
         playAlarm(selectedSound, volume, isMuted);
 
-        // Confetti celebration
         try {
           confetti({
             particleCount: 80,
@@ -383,7 +513,26 @@ export default function ZenClockApp() {
     }, 250);
 
     return () => clearInterval(interval);
-  }, [isTimerRunning, timerMode, studySessionNumber, selectedSound, volume, isMuted]);
+  }, [
+    isTimerRunning,
+    timerMode,
+    duration,
+    studySessionNumber,
+    selectedSound,
+    volume,
+    isMuted,
+    getCurrentElapsedFocusSeconds,
+    commitCompletedFocusSession,
+  ]);
+
+  // Update browser tab title dynamically when timer runs
+  useEffect(() => {
+    if (isTimerRunning) {
+      document.title = `${formatTime(remaining)} • ZenClock`;
+    } else if (!isTimerPaused) {
+      document.title = 'ZenClock — Focus Aquarium & Timer';
+    }
+  }, [isTimerRunning, isTimerPaused, remaining]);
 
   // Stopwatch RequestAnimationFrame Loop
   useEffect(() => {
@@ -410,7 +559,7 @@ export default function ZenClockApp() {
     };
   }, [isSwRunning]);
 
-  // System Time Updater for smooth sweep analog clock
+  // Live Analog Clock Time Loop
   useEffect(() => {
     let anim: number;
     const update = () => {
@@ -421,88 +570,74 @@ export default function ZenClockApp() {
     return () => cancelAnimationFrame(anim);
   }, []);
 
-  // Global Keyboard Shortcuts
-  useEffect(() => {
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (['INPUT', 'TEXTAREA'].includes((e.target as HTMLElement).tagName)) return;
-
-      if (e.code === 'Space') {
-        e.preventDefault();
-        if (isAlarmActive) {
-          dismissAlarmAlert();
-        } else if (!isTimerRunning && !isTimerPaused) {
-          startTimer();
-        } else if (isTimerRunning) {
-          pauseTimer();
-        } else if (isTimerPaused) {
-          resumeTimer();
-        }
-      } else if (e.code === 'Escape') {
-        if (isAlarmActive) {
-          dismissAlarmAlert();
-        } else if (isCustomPickerOpen) {
-          setIsCustomPickerOpen(false);
-        } else if (isSettingsOpen) {
-          setIsSettingsOpen(false);
-        } else if (isPaletteMenuOpen) {
-          setIsPaletteMenuOpen(false);
-        }
-      } else if (e.key === 'm' || e.key === 'M') {
-        const nextMuted = !isMuted;
-        setIsMuted(nextMuted);
-        updateVolume(volume, nextMuted);
-      }
-    };
-
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isAlarmActive, isTimerRunning, isTimerPaused, isMuted, volume, isCustomPickerOpen, isSettingsOpen, isPaletteMenuOpen, dismissAlarmAlert]);
-
   // Timer Control Actions
-  const startTimer = () => {
+  const startTimer = useCallback(() => {
     unlockAudio();
     if (remaining <= 0) {
       setRemaining(duration);
       timerTargetEndRef.current = Date.now() + duration * 1000;
+      focusAccumSecRef.current = 0;
+      setElapsedFocusSec(0);
     } else {
       timerTargetEndRef.current = Date.now() + remaining * 1000;
     }
+    focusRunStartRef.current = Date.now();
     setIsTimerRunning(true);
     setIsTimerPaused(false);
-  };
+  }, [remaining, duration]);
 
-  const pauseTimer = () => {
+  const pauseTimer = useCallback(() => {
     if (timerTargetEndRef.current) {
       const left = Math.max(0, Math.ceil((timerTargetEndRef.current - Date.now()) / 1000));
       setRemaining(left);
     }
+    if (focusRunStartRef.current !== null) {
+      focusAccumSecRef.current += (Date.now() - focusRunStartRef.current) / 1000;
+      focusRunStartRef.current = null;
+    }
+    setElapsedFocusSec(Math.round(focusAccumSecRef.current));
     timerTargetEndRef.current = null;
     setIsTimerRunning(false);
     setIsTimerPaused(true);
     document.title = 'ZenClock — Paused';
-  };
+  }, []);
 
-  const resumeTimer = () => {
+  const resumeTimer = useCallback(() => {
     startTimer();
-  };
+  }, [startTimer]);
 
-  const resetTimer = () => {
+  const resetTimer = useCallback(() => {
     timerTargetEndRef.current = null;
+    focusRunStartRef.current = null;
+    focusAccumSecRef.current = 0;
+    setElapsedFocusSec(0);
     setIsTimerRunning(false);
     setIsTimerPaused(false);
     setRemaining(duration);
-    document.title = 'ZenClock — Modern Focus Suite';
-  };
+    document.title = 'ZenClock — Focus Aquarium & Timer';
+  }, [duration]);
+
+  // Legitimately finish an active/paused focus session early with exact worked time
+  const finishSessionEarly = useCallback(() => {
+    const worked = getCurrentElapsedFocusSeconds();
+    if (!isValidFocusCategory(timerMode) || worked < 5) return;
+    commitCompletedFocusSession(timerMode, duration, worked, 'manual_finish');
+    resetTimer();
+    try {
+      confetti({
+        particleCount: 45,
+        spread: 55,
+        origin: { y: 0.6 },
+      });
+    } catch {}
+  }, [timerMode, duration, getCurrentElapsedFocusSeconds, commitCompletedFocusSession, resetTimer]);
 
   const addQuickSeconds = (seconds: number) => {
     if (isTimerRunning && timerTargetEndRef.current) {
       timerTargetEndRef.current += seconds * 1000;
-      setRemaining((r) => r + seconds);
-      setDuration((d) => d + seconds);
-    } else {
-      setDuration((d) => d + seconds);
-      setRemaining((r) => r + seconds);
     }
+    setDuration((d) => d + seconds);
+    setRemaining((r) => r + seconds);
   };
 
   const switchMode = (mode: TimerMode) => {
@@ -510,9 +645,12 @@ export default function ZenClockApp() {
     setIsTimerRunning(false);
     setIsTimerPaused(false);
     timerTargetEndRef.current = null;
+    focusRunStartRef.current = null;
+    focusAccumSecRef.current = 0;
+    setElapsedFocusSec(0);
 
     let sec = 1500;
-    if (mode === 'countdown') sec = duration;
+    if (mode === 'countdown') sec = duration > 0 ? duration : 1500;
     else if (mode === 'pomodoro') sec = 1500;
     else if (mode === 'deep_work') sec = 3000;
     else if (mode === 'short_break') sec = 300;
@@ -531,9 +669,49 @@ export default function ZenClockApp() {
       setIsTimerRunning(false);
       setIsTimerPaused(false);
       timerTargetEndRef.current = null;
+      focusRunStartRef.current = null;
+      focusAccumSecRef.current = 0;
+      setElapsedFocusSec(0);
     }
     setIsCustomPickerOpen(false);
   };
+
+  // Global Keyboard Shortcuts
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (['INPUT', 'TEXTAREA'].includes((e.target as HTMLElement).tagName)) return;
+
+      if (e.code === 'Space') {
+        e.preventDefault();
+        if (isAlarmActive) dismissAlarmAlert();
+        else if (!isTimerRunning && !isTimerPaused) startTimer();
+        else if (isTimerRunning) pauseTimer();
+        else if (isTimerPaused) resumeTimer();
+      } else if (e.code === 'Escape') {
+        if (isAlarmActive) dismissAlarmAlert();
+        else if (isCustomPickerOpen) setIsCustomPickerOpen(false);
+        else if (isSettingsOpen) setIsSettingsOpen(false);
+        else if (isPaletteMenuOpen) setIsPaletteMenuOpen(false);
+      } else if (e.key === 'm' || e.key === 'M') {
+        toggleMute();
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [
+    isAlarmActive,
+    isTimerRunning,
+    isTimerPaused,
+    isCustomPickerOpen,
+    isSettingsOpen,
+    isPaletteMenuOpen,
+    dismissAlarmAlert,
+    startTimer,
+    pauseTimer,
+    resumeTimer,
+    toggleMute,
+  ]);
 
   // Stopwatch actions
   const startStopwatch = () => {
@@ -598,16 +776,7 @@ export default function ZenClockApp() {
     } catch {}
   };
 
-  // Motivational quote forward
-  const handleNextQuote = () => {
-    setQuoteFade(false);
-    setTimeout(() => {
-      setQuoteIndex((prev) => (prev + 1) % MOTIVATIONAL_QUOTES.length);
-      setQuoteFade(true);
-    }, 200);
-  };
-
-  // Sound Preview Handler
+  // Sound Preview Handler (properly resets when playback completes)
   const handlePreviewSound = (id: string) => {
     unlockAudio();
     if (previewingId === id) {
@@ -615,13 +784,15 @@ export default function ZenClockApp() {
       setPreviewingId(null);
     } else {
       stopPreview();
-      previewSound(id, volume);
       setPreviewingId(id);
+      previewSound(id, volume, () => {
+        setPreviewingId((curr) => (curr === id ? null : curr));
+      });
     }
   };
 
   // ═════════════════════════════════════════════════════════════════
-  // Three.js Ambient 3D Engine — Palette-Coordinated & Visible in Gaps
+  // Three.js Ambient 3D Engine — Palette & Light/Dark Theme Reactive
   // ═════════════════════════════════════════════════════════════════
   useEffect(() => {
     if (!enable3D || !threeCanvasRef.current) return;
@@ -629,15 +800,21 @@ export default function ZenClockApp() {
     container.innerHTML = '';
 
     const currentPaletteTheme = PALETTES[palette] || PALETTES.midnight;
-    const { threeJs } = currentPaletteTheme;
+    const threeJs = theme === 'light' ? currentPaletteTheme.threeJsLight : currentPaletteTheme.threeJs;
 
     const prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+    let renderer: THREE.WebGLRenderer;
+    try {
+      renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true, powerPreference: 'low-power' });
+    } catch {
+      return;
+    }
 
     const scene = new THREE.Scene();
     const camera = new THREE.PerspectiveCamera(52, window.innerWidth / window.innerHeight, 0.1, 1000);
     camera.position.set(0, 0, 32);
 
-    const renderer = new THREE.WebGLRenderer({ alpha: true, antialias: true, powerPreference: 'low-power' });
     renderer.setSize(window.innerWidth, window.innerHeight);
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.5));
     container.appendChild(renderer.domElement);
@@ -645,48 +822,49 @@ export default function ZenClockApp() {
     const mainGroup = new THREE.Group();
     scene.add(mainGroup);
 
-    // 1. Tilted Orbital Curve Rings looping across dashboard gaps
+    const mult = threeJs.ringOpacityMultiplier;
     const orbitMaterials = threeJs.orbitRings.map(
       (color, idx) =>
         new THREE.LineBasicMaterial({
           color,
           transparent: true,
-          opacity: idx === 0 ? 0.38 : idx === 1 ? 0.28 : 0.2,
+          opacity: (idx === 0 ? 0.36 : idx === 1 ? 0.26 : 0.18) * mult,
         })
     );
 
     const orbitGroup = new THREE.Group();
     mainGroup.add(orbitGroup);
 
-    const createOrbitalRing = (radiusX: number, radiusY: number, mat: THREE.LineBasicMaterial, rotX: number, rotY: number) => {
+    const createOrbitalRing = (
+      radiusX: number,
+      radiusY: number,
+      mat: THREE.LineBasicMaterial,
+      rotX: number,
+      rotY: number
+    ) => {
       const curve = new THREE.EllipseCurve(0, 0, radiusX, radiusY, 0, 2 * Math.PI, false, 0);
       const points = curve.getPoints(120);
       const geom = new THREE.BufferGeometry().setFromPoints(points);
       const line = new THREE.Line(geom, mat);
       line.rotation.x = rotX;
       line.rotation.y = rotY;
-      return line;
+      return { line, geom };
     };
 
-    const ring1 = createOrbitalRing(18, 13, orbitMaterials[0], Math.PI / 3.2, Math.PI / 5.5);
-    const ring2 = createOrbitalRing(26, 19, orbitMaterials[1], -Math.PI / 3.8, Math.PI / 4.2);
-    const ring3 = createOrbitalRing(34, 24, orbitMaterials[2], Math.PI / 5, -Math.PI / 4.5);
-    orbitGroup.add(ring1);
-    orbitGroup.add(ring2);
-    orbitGroup.add(ring3);
+    const r1 = createOrbitalRing(18, 13, orbitMaterials[0], Math.PI / 3.2, Math.PI / 5.5);
+    const r2 = createOrbitalRing(26, 19, orbitMaterials[1], -Math.PI / 3.8, Math.PI / 4.2);
+    const r3 = createOrbitalRing(34, 24, orbitMaterials[2], Math.PI / 5, -Math.PI / 4.5);
+    orbitGroup.add(r1.line, r2.line, r3.line);
 
-    // 2. Cosmic Stardust Particles with Palette Colors
-    const particleCount = 800;
+    const particleCount = 720;
     const particlePositions = new Float32Array(particleCount * 3);
     const particleColorsArray = new Float32Array(particleCount * 3);
-
     const baseColors = threeJs.particleColors.map((c) => new THREE.Color(c));
 
     for (let i = 0; i < particleCount; i++) {
       particlePositions[i * 3] = (Math.random() - 0.5) * 65;
       particlePositions[i * 3 + 1] = (Math.random() - 0.5) * 50;
       particlePositions[i * 3 + 2] = (Math.random() - 0.5) * 45;
-
       const chosenColor = baseColors[i % baseColors.length];
       particleColorsArray[i * 3] = chosenColor.r;
       particleColorsArray[i * 3 + 1] = chosenColor.g;
@@ -701,91 +879,76 @@ export default function ZenClockApp() {
       size: 0.14,
       vertexColors: true,
       transparent: true,
-      opacity: theme === 'dark' ? 0.65 : 0.5,
+      opacity: threeJs.particleOpacity,
     });
     const particleSystem = new THREE.Points(particleGeom, particleMat);
     mainGroup.add(particleSystem);
 
-    // 3. Floating Geometric Wireframe Objects (Placed in viewable gaps)
     const geoGroup = new THREE.Group();
     mainGroup.add(geoGroup);
 
-    // Object A: Floating Wireframe Icosahedron (Top Gap between Col 1 & Col 2)
     const icoGeom = new THREE.IcosahedronGeometry(2.2, 1);
     const icoMat = new THREE.MeshStandardMaterial({
       color: threeJs.geo.ico,
       wireframe: true,
       transparent: true,
-      opacity: 0.42,
-      roughness: 0.2,
-      metalness: 0.85,
+      opacity: theme === 'light' ? 0.32 : 0.4,
+      roughness: 0.25,
+      metalness: 0.75,
     });
     const icoMesh = new THREE.Mesh(icoGeom, icoMat);
     icoMesh.position.set(-6, 6, -5);
     geoGroup.add(icoMesh);
 
-    // Object B: Floating Torus (Lower Gap between Col 2 & Col 3)
     const torusGeom = new THREE.TorusGeometry(3.2, 0.18, 16, 80);
     const torusMat = new THREE.MeshStandardMaterial({
       color: threeJs.geo.torus,
       transparent: true,
-      opacity: 0.4,
-      roughness: 0.15,
-      metalness: 0.9,
+      opacity: theme === 'light' ? 0.28 : 0.38,
+      roughness: 0.2,
+      metalness: 0.8,
     });
     const torusMesh = new THREE.Mesh(torusGeom, torusMat);
     torusMesh.position.set(6, -5, -6);
     torusMesh.rotation.x = Math.PI / 3;
     geoGroup.add(torusMesh);
 
-    // Object C: Floating Wireframe Octahedron (Center Upper Gap above Centerpiece)
     const octaGeom = new THREE.OctahedronGeometry(2.0, 0);
     const octaMat = new THREE.MeshStandardMaterial({
       color: threeJs.geo.sphere,
       wireframe: true,
       transparent: true,
-      opacity: 0.38,
-      roughness: 0.2,
-      metalness: 0.8,
+      opacity: theme === 'light' ? 0.28 : 0.36,
+      roughness: 0.25,
+      metalness: 0.75,
     });
     const octaMesh = new THREE.Mesh(octaGeom, octaMat);
     octaMesh.position.set(0, 8, -7);
     geoGroup.add(octaMesh);
 
-    // Object D: Floating Reflective Sphere (Bottom Left Gap)
     const sphereGeom = new THREE.SphereGeometry(1.5, 32, 32);
     const sphereMat = new THREE.MeshStandardMaterial({
       color: threeJs.geo.sphere,
-      roughness: 0.1,
-      metalness: 0.92,
+      roughness: 0.15,
+      metalness: 0.85,
       transparent: true,
-      opacity: 0.32,
+      opacity: theme === 'light' ? 0.24 : 0.3,
     });
     const sphereMesh = new THREE.Mesh(sphereGeom, sphereMat);
     sphereMesh.position.set(-7, -6, -4);
     geoGroup.add(sphereMesh);
 
-    // 4. Ambient & Coordinated Point Lighting
     const ambientLight = new THREE.AmbientLight(threeJs.ambientLight, threeJs.ambientIntensity);
     scene.add(ambientLight);
 
-    const pointLight1 = new THREE.PointLight(
-      threeJs.pointLight1.color,
-      threeJs.pointLight1.intensity,
-      60
-    );
+    const pointLight1 = new THREE.PointLight(threeJs.pointLight1.color, threeJs.pointLight1.intensity, 60);
     pointLight1.position.set(threeJs.pointLight1.x, threeJs.pointLight1.y, threeJs.pointLight1.z);
     scene.add(pointLight1);
 
-    const pointLight2 = new THREE.PointLight(
-      threeJs.pointLight2.color,
-      threeJs.pointLight2.intensity,
-      50
-    );
+    const pointLight2 = new THREE.PointLight(threeJs.pointLight2.color, threeJs.pointLight2.intensity, 50);
     pointLight2.position.set(threeJs.pointLight2.x, threeJs.pointLight2.y, threeJs.pointLight2.z);
     scene.add(pointLight2);
 
-    // 5. Interactive Mouse-Responsive Parallax
     let mouseX = 0;
     let mouseY = 0;
     let targetX = 0;
@@ -797,21 +960,18 @@ export default function ZenClockApp() {
     };
     window.addEventListener('mousemove', handleMouseMove);
 
-    // Animation Loop
-    let animId: number;
-    let clock = new THREE.Clock();
+    let animId = 0;
+    const clock = new THREE.Clock();
 
     const animate = () => {
       animId = requestAnimationFrame(animate);
       const elapsed = clock.getElapsedTime();
 
       if (!prefersReducedMotion) {
-        // Orbit rotations
         orbitGroup.rotation.z += 0.0009;
-        ring1.rotation.y += 0.0006;
-        ring2.rotation.x += 0.0005;
+        r1.line.rotation.y += 0.0006;
+        r2.line.rotation.x += 0.0005;
 
-        // Geometric float & spin visible in gaps
         icoMesh.rotation.x += 0.003;
         icoMesh.rotation.y += 0.005;
         icoMesh.position.y = 6 + Math.sin(elapsed * 0.7) * 1.2;
@@ -827,11 +987,8 @@ export default function ZenClockApp() {
         octaMesh.position.y = 8 + Math.sin(elapsed * 0.8) * 1.0;
 
         sphereMesh.position.y = -6 + Math.sin(elapsed * 1.0) * 0.9;
-
-        // Particles gentle drift
         particleSystem.rotation.y += 0.0003;
 
-        // Smooth mouse parallax lerp
         targetX = mouseX * 0.22;
         targetY = mouseY * 0.18;
         mainGroup.rotation.y += (targetX - mainGroup.rotation.y) * 0.04;
@@ -853,7 +1010,9 @@ export default function ZenClockApp() {
       cancelAnimationFrame(animId);
       window.removeEventListener('mousemove', handleMouseMove);
       window.removeEventListener('resize', handleResize);
-      renderer.dispose();
+      r1.geom.dispose();
+      r2.geom.dispose();
+      r3.geom.dispose();
       particleGeom.dispose();
       particleMat.dispose();
       icoGeom.dispose();
@@ -865,34 +1024,51 @@ export default function ZenClockApp() {
       sphereGeom.dispose();
       sphereMat.dispose();
       orbitMaterials.forEach((m) => m.dispose());
+      renderer.dispose();
+      if (renderer.domElement.parentElement === container) {
+        container.removeChild(renderer.domElement);
+      }
     };
   }, [enable3D, theme, palette]);
 
-  // Analog Clock angles
-  const now = currentTime || new Date();
-  const ms = now.getMilliseconds();
-  const sec = now.getSeconds();
-  const min = now.getMinutes();
-  const hr = now.getHours();
+  // Derived Telemetry & Analytics Summary (SSR-deterministic until client mounts)
+  const analyticsSummary = useMemo(
+    () => computeAnalyticsSummary(focusSessions, currentTime || SSR_FALLBACK_DATE),
+    [focusSessions, currentTime]
+  );
 
-  const secVal = smoothSweep ? sec + ms / 1000 : sec;
-  const minVal = min + secVal / 60;
-  const hrVal = (hr % 12) + minVal / 60;
+  // Analog Clock angles & local dates (SSR-deterministic placeholders until mount prevents React #418)
+  const ms = currentTime ? currentTime.getMilliseconds() : 0;
+  const sec = currentTime ? currentTime.getSeconds() : 0;
+  const min = currentTime ? currentTime.getMinutes() : 0;
+  const hr = currentTime ? currentTime.getHours() : 0;
+
+  const secVal = currentTime ? (smoothSweep ? sec + ms / 1000 : sec) : 0;
+  const minVal = currentTime ? min + secVal / 60 : 0;
+  const hrVal = currentTime ? (hr % 12) + minVal / 60 : 0;
 
   const secAngle = secVal * 6;
   const minAngle = minVal * 6;
   const hrAngle = hrVal * 30;
 
-  const clockDigital12 = `${(hr % 12 || 12).toString().padStart(2, '0')}:${min.toString().padStart(2, '0')}:${sec.toString().padStart(2, '0')}`;
-  const clockDigital24 = `${hr.toString().padStart(2, '0')}:${min.toString().padStart(2, '0')}:${sec.toString().padStart(2, '0')}`;
-  const ampm = hr >= 12 ? 'PM' : 'AM';
-  const dayOfMonth = now.getDate();
-  const formattedDate = now.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
-  const timezone = typeof Intl !== 'undefined' ? Intl.DateTimeFormat().resolvedOptions().timeZone.replace(/_/g, ' ') : 'Local Time';
+  const clockDigital12 = currentTime
+    ? `${(hr % 12 || 12).toString().padStart(2, '0')}:${min.toString().padStart(2, '0')}:${sec.toString().padStart(2, '0')}`
+    : '--:--:--';
+  const clockDigital24 = currentTime
+    ? `${hr.toString().padStart(2, '0')}:${min.toString().padStart(2, '0')}:${sec.toString().padStart(2, '0')}`
+    : '--:--:--';
+  const ampm = currentTime && hr >= 12 ? 'PM' : 'AM';
+  const dayOfMonth = currentTime ? currentTime.getDate() : '--';
+  const formattedDate = currentTime
+    ? currentTime.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })
+    : '---';
+  const timezone =
+    currentTime && typeof Intl !== 'undefined'
+      ? Intl.DateTimeFormat().resolvedOptions().timeZone.replace(/_/g, ' ')
+      : 'Local Time';
 
-  // Bangla & Hijri Dates
-  const banglaDate = getBanglaDate(now);
-  const hijriDate = getHijriDate(now);
+  const banglaDate = currentTime ? getBanglaDate(currentTime) : '---';
+  const hijriDate = currentTime ? getHijriDate(currentTime) : '---';
 
   // Timer Progress
   const timerProgress = duration > 0 ? (duration - remaining) / duration : 0;
@@ -905,319 +1081,302 @@ export default function ZenClockApp() {
   const fastestLapId = laps.length > 1 ? laps.reduce((f, l) => (l.lapTimeMs < f.lapTimeMs ? l : f), laps[0])?.id : null;
   const slowestLapId = laps.length > 1 ? laps.reduce((s, l) => (l.lapTimeMs > s.lapTimeMs ? l : s), laps[0])?.id : null;
 
-  const currentQuote = MOTIVATIONAL_QUOTES[quoteIndex] || MOTIVATIONAL_QUOTES[0];
+  const activeSwatches = theme === 'light' ? PALETTES[palette].lightSwatches : PALETTES[palette].swatches;
+  const canFinishEarly = isValidFocusCategory(timerMode) && (isTimerRunning || isTimerPaused) && elapsedFocusSec >= 5;
 
   return (
-    <div className="relative w-screen h-screen overflow-hidden flex items-center justify-center p-2 sm:p-3 md:p-4 lg:p-6 bg-transparent text-slate-100 transition-colors duration-300 select-none">
-      {/* ───── Three.js Fixed Background (Visible through all grid gaps) ───── */}
+    <div className="relative w-full min-h-screen zc-viewport-wrap flex items-center justify-center p-1.5 sm:p-3 md:p-4 lg:p-5 bg-transparent zc-text-primary transition-colors duration-300 select-none overflow-x-hidden">
+      {/* ───── Three.js Fixed Background (Visible through grid gaps in both Dark & Light) ───── */}
       {enable3D && (
         <div ref={threeCanvasRef} className="fixed inset-0 pointer-events-none z-0 opacity-95" />
       )}
 
-      {/* ───── FLOATING DASHBOARD CANVAS (Transparent outer frame with visible gaps) ───── */}
-      <div className="dashboard-outer-canvas w-full max-w-[1480px] h-full max-h-[940px] rounded-[28px] sm:rounded-[36px] xl:rounded-[42px] flex flex-col justify-between overflow-hidden relative z-10 shadow-2xl">
+      {/* ───── FLOATING DASHBOARD CANVAS ───── */}
+      <div className="dashboard-outer-canvas zc-dashboard-frame w-full max-w-[1480px] min-h-[calc(100vh-0.75rem)] rounded-[22px] sm:rounded-[32px] xl:rounded-[40px] flex flex-col justify-between overflow-visible relative z-10">
         
-        {/* TOP BAR / NAVIGATION PILL */}
-        <header className="relative z-20 w-full px-4 sm:px-6 py-2.5 liquid-header flex items-center justify-between shrink-0">
-          {/* Brand & Hourglass Logo */}
-          <div className="flex items-center space-x-2.5">
-            <div className="relative w-8 h-8 rounded-xl overflow-hidden ring-1 ring-white/20 shadow-md flex items-center justify-center bg-black/60 shrink-0">
-              <img src="./logo.png" alt="ZenClock Logo" className="w-full h-full object-contain" />
-            </div>
-            <div className="flex items-baseline space-x-1.5">
-              <h1 className="text-base font-extrabold tracking-tight bg-gradient-to-r from-white via-slate-200 to-slate-400 bg-clip-text text-transparent">
-                ZenClock
-              </h1>
-              <span className="text-[10px] font-mono font-bold text-slate-300 bg-white/[0.08] px-1.5 py-0.2 rounded border border-white/10">
-                PRO
-              </span>
-            </div>
+        {/* ───── TOP BAR / NAVIGATION PILL ───── */}
+        <header className="relative z-30 w-full liquid-header rounded-t-[22px] sm:rounded-t-[32px] xl:rounded-t-[40px] shrink-0">
+          {/* Primary Header Row */}
+          <div className="px-2.5 sm:px-5 lg:px-6 py-2.5 flex items-center justify-between gap-1.5 sm:gap-2">
+            {/* Brand & Corner Weather HUD */}
+            <div className="flex items-center space-x-1.5 sm:space-x-2 shrink-0 min-w-0">
+              <div className="relative w-7 h-7 sm:w-8 sm:h-8 rounded-xl overflow-hidden zc-inset shadow-sm flex items-center justify-center shrink-0">
+                <img src="./logo.png" alt="ZenClock Logo" className="w-full h-full object-contain" />
+              </div>
+              <div className="flex items-baseline space-x-1.5 shrink-0">
+                <h1 className="text-sm sm:text-base font-extrabold tracking-tight zc-title-gradient">
+                  ZenClock
+                </h1>
+                <span className="hidden sm:inline-block text-[10px] font-mono font-bold zc-badge px-1.5 py-0.5 rounded">
+                  PRO
+                </span>
+              </div>
 
-            {/* Corner Weather HUD Pill */}
-            <div className="flex items-center space-x-1.5 px-2.5 py-1 rounded-xl liquid-btn text-[11px] font-medium text-slate-200 border border-white/10 shadow-sm ml-1 sm:ml-2">
-              <span className="text-sm">{weather.icon}</span>
-              <span className="font-mono font-bold text-white">{weather.temp}°C</span>
-              <span className="text-slate-500">•</span>
-              <span className="text-slate-300 truncate max-w-[85px] sm:max-w-[120px]">{weather.city}</span>
-            </div>
-          </div>
-
-          {/* Segmented Timer Mode Switcher Pills */}
-          <div className="hidden md:flex items-center space-x-1 p-1 rounded-2xl liquid-btn text-xs font-medium">
-            {[
-              { id: 'countdown', label: 'Custom', icon: Sparkles },
-              { id: 'pomodoro', label: 'Pomodoro (25m)', icon: Flame },
-              { id: 'deep_work', label: 'Deep Work (50m)', icon: Zap },
-              { id: 'short_break', label: 'Short Break (5m)', icon: Coffee },
-              { id: 'long_break', label: 'Long Break (15m)', icon: Coffee },
-            ].map((m) => {
-              const Icon = m.icon;
-              const isActive = timerMode === m.id;
-              return (
-                <button
-                  key={m.id}
-                  onClick={() => switchMode(m.id as TimerMode)}
-                  className={cn(
-                    'flex items-center space-x-1.5 py-1 px-3 rounded-xl transition-all text-xs font-semibold',
-                    isActive
-                      ? 'bg-white/[0.14] text-white border border-white/20 shadow-sm'
-                      : 'text-slate-400 hover:text-white hover:bg-white/[0.04]'
-                  )}
-                >
-                  <Icon className="w-3.5 h-3.5 text-slate-300" />
-                  <span>{m.label}</span>
-                </button>
-              );
-            })}
-          </div>
-
-          {/* Header Action Controls */}
-          <div className="flex items-center space-x-1.5 sm:space-x-2">
-            {/* Quick Palette Switcher Dropdown */}
-            <div className="relative">
+              {/* Corner Weather HUD Pill (Click to refresh) */}
               <button
-                onClick={() => setIsPaletteMenuOpen((v) => !v)}
-                className="flex items-center space-x-1.5 py-1.5 px-2.5 rounded-xl liquid-btn text-xs font-semibold text-slate-200 hover:text-white transition-all"
-                title="Switch Color Palette"
+                type="button"
+                onClick={() => fetchWeather()}
+                className={cn(
+                  'flex items-center space-x-1 sm:space-x-1.5 px-1.5 sm:px-2.5 py-1 rounded-xl liquid-btn text-[11px] font-medium ml-0.5 sm:ml-2 shrink-0 cursor-pointer',
+                  isWeatherRefreshing && 'animate-pulse'
+                )}
+                title={`Weather: ${weather.temp}°C in ${weather.city} — Click to refresh`}
+                aria-label={`Weather ${weather.temp} degrees Celsius in ${weather.city}. Click to refresh`}
               >
-                <Palette className="w-3.5 h-3.5 text-slate-300" />
-                <span className="hidden xl:inline text-[11px]">{PALETTES[palette].name}</span>
-                <span
-                  className="w-2.5 h-2.5 rounded-full border border-white/30 shrink-0"
-                  style={{ backgroundColor: PALETTES[palette].swatches.accent }}
-                />
+                <span className="text-xs sm:text-sm leading-none">{weather.icon}</span>
+                <span className="font-mono font-bold zc-text-primary tabular">{weather.temp}°C</span>
+                <span className="hidden sm:inline zc-text-faint">•</span>
+                <span className="hidden sm:inline zc-text-secondary truncate sm:max-w-[96px] 2xl:max-w-[120px]">
+                  {weather.city}
+                </span>
+              </button>
+            </div>
+
+            {/* Desktop Timer Mode Switcher Pills */}
+            <div className="hidden xl:flex items-center space-x-0.5 p-1 rounded-2xl liquid-btn text-xs font-medium shrink-0">
+              {TIMER_MODES.map((m) => {
+                const Icon = m.icon;
+                const isActive = timerMode === m.id;
+                return (
+                  <button
+                    key={m.id}
+                    onClick={() => switchMode(m.id)}
+                    title={m.label}
+                    className={cn(
+                      'flex items-center space-x-1.5 py-1 px-2.5 rounded-xl transition-all text-xs whitespace-nowrap',
+                      isActive ? 'zc-pill-active' : 'zc-text-muted hover:zc-text-primary'
+                    )}
+                  >
+                    <Icon className="w-3.5 h-3.5 shrink-0" />
+                    <span className="2xl:hidden">{m.shortLabel}</span>
+                    <span className="hidden 2xl:inline">{m.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Header Right Controls */}
+            <div className="flex items-center space-x-1 sm:space-x-1.5 shrink-0">
+              {/* Quick Palette Switcher Dropdown */}
+              <div className="relative" ref={paletteMenuRef}>
+                <button
+                  onClick={() => setIsPaletteMenuOpen((v) => !v)}
+                  className="flex items-center space-x-1 sm:space-x-1.5 p-1.5 sm:py-1.5 sm:px-2.5 rounded-xl liquid-btn text-xs font-semibold"
+                  title="Switch Color Palette (6 Themes)"
+                  aria-label="Open palette switcher"
+                >
+                  <Palette className="w-3.5 h-3.5 zc-text-secondary" />
+                  <span className="hidden 2xl:inline text-[11px] zc-text-primary">{PALETTES[palette].name}</span>
+                  <span
+                    className="w-2.5 h-2.5 rounded-full border zc-divider shrink-0"
+                    style={{ backgroundColor: activeSwatches.accent }}
+                  />
+                </button>
+
+                {isPaletteMenuOpen && (
+                  <div className="absolute right-0 top-full mt-2 w-64 rounded-2xl zc-modal p-2 shadow-2xl z-50">
+                    <div className="text-[10px] uppercase font-bold tracking-wider zc-text-muted px-2 py-1 flex items-center justify-between">
+                      <span>Color Palettes</span>
+                      <span>{theme === 'light' ? 'Light' : 'Dark'}</span>
+                    </div>
+                    <div className="space-y-1">
+                      {PALETTE_LIST.map((p) => {
+                        const sw = theme === 'light' ? p.lightSwatches : p.swatches;
+                        return (
+                          <button
+                            key={p.id}
+                            onClick={() => {
+                              changePalette(p.id);
+                              setIsPaletteMenuOpen(false);
+                            }}
+                            className={cn(
+                              'w-full flex items-center justify-between p-2 rounded-xl text-left transition-all text-xs',
+                              palette === p.id ? 'zc-pill-active' : 'hover:bg-[var(--pill-hover)] zc-text-secondary'
+                            )}
+                          >
+                            <div className="flex items-center space-x-2">
+                              <span
+                                className="w-3.5 h-3.5 rounded-full border zc-divider shrink-0"
+                                style={{ backgroundColor: sw.accent }}
+                              />
+                              <div>
+                                <div className="font-semibold text-xs zc-text-primary">{p.name}</div>
+                                <div className="text-[9px] zc-text-muted">{p.subtitle}</div>
+                              </div>
+                            </div>
+                            {palette === p.id && <Check className="w-3.5 h-3.5 zc-text-primary" />}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Desktop Layout Style Switcher */}
+              <div className="hidden lg:flex items-center liquid-btn rounded-xl p-0.5 text-xs">
+                {DESIGN_STYLES.map((style) => (
+                  <button
+                    key={style.id}
+                    onClick={() => setDesignStyle(style.id)}
+                    className={cn(
+                      'px-2.5 py-1 rounded-lg transition-all text-[11px]',
+                      designStyle === style.id ? 'zc-pill-active' : 'zc-text-muted hover:zc-text-primary'
+                    )}
+                    title={style.tag}
+                  >
+                    {style.name.split(' ')[0]}
+                  </button>
+                ))}
+              </div>
+
+              {/* Mute Toggle */}
+              <button
+                onClick={toggleMute}
+                className={cn(
+                  'p-1.5 sm:p-2 rounded-xl liquid-btn transition-all',
+                  isMuted ? 'bg-rose-500/20 border-rose-500/40 text-rose-500' : ''
+                )}
+                title={isMuted ? 'Unmute Audio [M]' : 'Mute Audio [M]'}
+                aria-label={isMuted ? 'Unmute audio' : 'Mute audio'}
+              >
+                {isMuted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
               </button>
 
-              {isPaletteMenuOpen && (
-                <div className="absolute right-0 top-full mt-2 w-64 rounded-2xl liquid-glass p-2 shadow-2xl z-50 border border-white/10 backdrop-blur-2xl">
-                  <div className="text-[10px] uppercase font-bold tracking-wider text-slate-400 px-2 py-1">
-                    Select Palette (6 Themes)
-                  </div>
-                  <div className="space-y-1">
-                    {PALETTE_LIST.map((p) => (
-                      <button
-                        key={p.id}
-                        onClick={() => {
-                          changePalette(p.id);
-                          setIsPaletteMenuOpen(false);
-                        }}
-                        className={cn(
-                          'w-full flex items-center justify-between p-2 rounded-xl text-left transition-all text-xs',
-                          palette === p.id
-                            ? 'bg-white/[0.14] text-white font-bold'
-                            : 'text-slate-300 hover:bg-white/[0.06]'
-                        )}
-                      >
-                        <div className="flex items-center space-x-2">
-                          <span
-                            className="w-3 h-3 rounded-full border border-white/30 shrink-0"
-                            style={{ backgroundColor: p.swatches.accent }}
-                          />
-                          <div>
-                            <div className="font-semibold text-xs text-white">{p.name}</div>
-                            <div className="text-[9px] text-slate-400">{p.subtitle}</div>
-                          </div>
-                        </div>
-                        {palette === p.id && <Check className="w-3.5 h-3.5 text-white" />}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
+              {/* Settings Trigger */}
+              <button
+                onClick={() => setIsSettingsOpen(true)}
+                className="p-1.5 sm:p-2 rounded-xl liquid-btn transition-all"
+                title="Theme, Sounds & Preferences"
+                aria-label="Open theme and sound settings"
+              >
+                <SlidersHorizontal className="w-4 h-4" />
+              </button>
+
+              {/* Dark / Light Mode Toggle */}
+              <button
+                onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
+                className="p-1.5 sm:p-2 rounded-xl liquid-btn transition-all"
+                title={theme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+                aria-label={theme === 'dark' ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+              >
+                {theme === 'dark' ? (
+                  <Sun className="w-4 h-4 text-amber-300" />
+                ) : (
+                  <Moon className="w-4 h-4 text-slate-700" />
+                )}
+              </button>
+
+              {/* Fullscreen Toggle */}
+              <button
+                onClick={toggleFullscreen}
+                className="hidden sm:flex p-2 rounded-xl liquid-btn transition-all"
+                title={isFullscreen ? 'Exit Fullscreen [ESC]' : 'Enter Fullscreen'}
+                aria-label="Toggle fullscreen"
+              >
+                {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+              </button>
+
+              {/* Hero Action Button */}
+              <button
+                onClick={!isTimerRunning && !isTimerPaused ? startTimer : isTimerRunning ? pauseTimer : resumeTimer}
+                className="palette-glow-btn px-2.5 sm:px-4 py-1.5 sm:py-2 rounded-xl font-bold text-xs flex items-center space-x-1.5 transition-all"
+                aria-label={!isTimerRunning && !isTimerPaused ? 'Start focus timer' : isTimerRunning ? 'Pause focus timer' : 'Resume focus timer'}
+              >
+                {!isTimerRunning && !isTimerPaused && <Play className="w-3.5 h-3.5 fill-current" />}
+                {isTimerRunning && <Pause className="w-3.5 h-3.5 fill-current" />}
+                {isTimerPaused && <Play className="w-3.5 h-3.5 fill-current" />}
+                <span className="hidden sm:inline">{!isTimerRunning && !isTimerPaused ? 'START' : isTimerRunning ? 'PAUSE' : 'RESUME'}</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Mobile & Tablet Touch-Friendly Mode + Style Ribbon (< xl) */}
+          <div className="flex xl:hidden items-center justify-between gap-2 px-3 sm:px-5 pb-2.5 pt-1.5 border-t zc-divider overflow-x-auto no-scrollbar">
+            <div className="flex items-center space-x-1 shrink-0">
+              {TIMER_MODES.map((m) => {
+                const Icon = m.icon;
+                const isActive = timerMode === m.id;
+                return (
+                  <button
+                    key={m.id}
+                    onClick={() => switchMode(m.id)}
+                    className={cn(
+                      'flex items-center space-x-1 py-1.5 px-2.5 rounded-xl transition-all text-[11px] whitespace-nowrap min-h-[32px]',
+                      isActive ? 'zc-pill-active' : 'zc-pill'
+                    )}
+                  >
+                    <Icon className="w-3 h-3" />
+                    <span>{m.shortLabel}</span>
+                  </button>
+                );
+              })}
             </div>
 
-            {/* Design Style Switcher */}
-            <div className="flex items-center liquid-btn rounded-xl p-0.5 text-xs">
+            <div className="flex lg:hidden items-center space-x-1 p-0.5 rounded-xl zc-inset shrink-0">
               {DESIGN_STYLES.map((style) => (
                 <button
                   key={style.id}
                   onClick={() => setDesignStyle(style.id)}
                   className={cn(
-                    'px-2.5 py-1 rounded-lg font-medium transition-all text-[11px]',
-                    designStyle === style.id
-                      ? 'bg-white/[0.14] text-white font-semibold border border-white/20 shadow-sm'
-                      : 'text-slate-400 hover:text-slate-200'
+                    'px-2 py-1 rounded-lg text-[10px] font-medium whitespace-nowrap',
+                    designStyle === style.id ? 'zc-pill-active' : 'zc-text-muted'
                   )}
-                  title={style.tag}
                 >
                   {style.name.split(' ')[0]}
                 </button>
               ))}
             </div>
-
-            {/* Mute Audio Toggle */}
-            <button
-              onClick={() => {
-                const nextMuted = !isMuted;
-                setIsMuted(nextMuted);
-                updateVolume(volume, nextMuted);
-              }}
-              className={cn(
-                'p-2 rounded-xl liquid-btn transition-all',
-                isMuted
-                  ? 'bg-rose-500/20 border-rose-500/40 text-rose-400'
-                  : 'text-slate-300 hover:text-white'
-              )}
-              title={isMuted ? 'Unmute Audio [M]' : 'Mute Audio [M]'}
-            >
-              {isMuted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4 text-slate-300" />}
-            </button>
-
-            {/* Preferences Modal Trigger */}
-            <button
-              onClick={() => setIsSettingsOpen(true)}
-              className="p-2 rounded-xl liquid-btn text-slate-300 hover:text-white transition-all"
-              title="Sound & Preferences"
-            >
-              <SlidersHorizontal className="w-4 h-4" />
-            </button>
-
-            {/* Dark / Light Toggle */}
-            <button
-              onClick={() => setTheme((t) => (t === 'dark' ? 'light' : 'dark'))}
-              className="p-2 rounded-xl liquid-btn text-slate-300 hover:text-white transition-all"
-              title="Toggle Theme"
-            >
-              {theme === 'dark' ? <Sun className="w-4 h-4 text-amber-200" /> : <Moon className="w-4 h-4 text-slate-700" />}
-            </button>
-
-            {/* Fullscreen Toggle */}
-            <button
-              onClick={toggleFullscreen}
-              className="hidden sm:flex p-2 rounded-xl liquid-btn text-slate-300 hover:text-white transition-all"
-              title={isFullscreen ? 'Exit Fullscreen [ESC]' : 'Enter Fullscreen'}
-            >
-              {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
-            </button>
-
-            {/* Hero Action Button */}
-            <button
-              onClick={!isTimerRunning && !isTimerPaused ? startTimer : isTimerRunning ? pauseTimer : resumeTimer}
-              className="palette-glow-btn px-4 sm:px-5 py-2 rounded-xl font-bold text-xs flex items-center space-x-1.5 transition-all"
-            >
-              {!isTimerRunning && !isTimerPaused && <Play className="w-3.5 h-3.5 fill-current" />}
-              {isTimerRunning && <Pause className="w-3.5 h-3.5 fill-current" />}
-              {isTimerPaused && <Play className="w-3.5 h-3.5 fill-current" />}
-              <span>{!isTimerRunning && !isTimerPaused ? 'START' : isTimerRunning ? 'PAUSE' : 'RESUME'}</span>
-            </button>
           </div>
         </header>
 
-        {/* ───── MAIN 3-COLUMN MULTI-PANEL DASHBOARD GRID (Transparent gaps reveal Three.js) ───── */}
-        <main className="relative z-10 flex-1 w-full p-2.5 sm:p-4 lg:p-5 grid grid-cols-1 lg:grid-cols-12 gap-3 sm:gap-4 overflow-hidden min-h-0 bg-transparent">
+        {/* ───── RESPONSIVE MULTI-PANEL DASHBOARD GRID (Transparent gaps reveal Three.js) ───── */}
+        <main className="relative z-10 flex-1 w-full p-2.5 sm:p-4 lg:p-5 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-12 gap-3 sm:gap-4 min-h-0 bg-transparent">
           
-          {/* COLUMN 1 (4 Cols): FOCUS TELEMETRY & HERO VISUAL TIMER */}
-          <div className="lg:col-span-4 flex flex-col justify-between gap-3 min-h-0">
+          {/* COLUMN 1 (Left on Desktop & Tablet, Ordered cleanly on Mobile): ANALYTICS + HERO TIMER */}
+          <div className="md:col-span-1 xl:col-span-4 flex flex-col justify-between gap-3 sm:gap-4 min-h-0">
             
-            {/* Card 1: Focus Telemetry & Analytics Wave */}
-            <div className="p-3.5 sm:p-4 rounded-3xl liquid-glass flex flex-col justify-between shrink-0">
-              <div className="flex items-center justify-between pb-2 border-b border-white/[0.08]">
-                <div className="flex items-center space-x-2">
-                  <div className="w-7 h-7 rounded-xl bg-white/[0.08] border border-white/10 flex items-center justify-center text-slate-200">
-                    <Sparkles className="w-4 h-4" />
-                  </div>
-                  <div>
-                    <h3 className="text-xs font-bold text-white tracking-wide">Focus Analytics</h3>
-                    <span className="text-[10px] text-slate-400">Today&apos;s Momentum</span>
-                  </div>
-                </div>
-                <div className="flex items-center space-x-1 px-2 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 text-[10px] font-semibold">
-                  <TrendingUp className="w-3 h-3" />
-                  <span>+18.4%</span>
-                </div>
-              </div>
-
-              {/* Glowing SVG Wave Sparkline Chart */}
-              <div className="my-2.5 h-12 w-full relative flex items-center">
-                <svg className="w-full h-full overflow-visible" viewBox="0 0 280 48" preserveAspectRatio="none">
-                  <defs>
-                    <linearGradient id="wave-neutral-grad" x1="0%" y1="0%" x2="100%" y2="0%">
-                      <stop offset="0%" stopColor="#ffffff" />
-                      <stop offset="50%" stopColor="#cbd5e1" />
-                      <stop offset="100%" stopColor="#64748b" />
-                    </linearGradient>
-                  </defs>
-                  {/* Background Soft Wave */}
-                  <path
-                    d="M 0,38 C 40,42 70,22 110,26 C 150,30 180,14 220,20 C 250,25 270,12 280,18"
-                    fill="none"
-                    stroke="#64748b"
-                    strokeWidth="1.5"
-                    strokeOpacity="0.3"
-                    strokeDasharray="4 4"
-                  />
-                  {/* Primary Glowing Curve */}
-                  <path
-                    d="M 0,26 C 35,8 65,36 105,18 C 145,2 175,32 215,14 C 245,2 265,22 280,8"
-                    fill="none"
-                    stroke="url(#wave-neutral-grad)"
-                    strokeWidth="2.5"
-                    strokeLinecap="round"
-                  />
-                  {/* Active Anchor Points */}
-                  <circle cx="105" cy="18" r="3" fill="#ffffff" />
-                  <circle cx="215" cy="14" r="3" fill="#94a3b8" />
-                </svg>
-              </div>
-
-              {/* Cycle & Status Badges */}
-              <div className="flex items-center justify-between pt-2 border-t border-white/[0.06] text-xs">
-                <div className="flex items-center space-x-1.5">
-                  <span className="text-[11px] text-slate-400">Cycle:</span>
-                  <div className="flex items-center space-x-1">
-                    {[1, 2, 3, 4].map((step) => (
-                      <div
-                        key={step}
-                        className={cn(
-                          'h-1.5 rounded-full transition-all',
-                          step === studySessionNumber
-                            ? 'w-4 bg-white shadow-sm shadow-white/50'
-                            : step < studySessionNumber
-                            ? 'w-2 bg-emerald-400'
-                            : 'w-2 bg-slate-700'
-                        )}
-                      />
-                    ))}
-                  </div>
-                </div>
-                <div className="text-[11px] font-mono font-semibold text-slate-200">
-                  {completedPomodoros} {completedPomodoros === 1 ? 'Session' : 'Sessions'} Done
-                </div>
-              </div>
+            {/* Card 1: Real Focus Analytics (Order 2 on Mobile so Timer shows first, Order 1 on md+) */}
+            <div className="order-2 md:order-1">
+              <FocusAnalyticsCard
+                summary={analyticsSummary}
+                studySessionNumber={studySessionNumber}
+                onClearHistory={() => setFocusSessions(clearAllFocusSessions())}
+                onDeleteSession={(id) => setFocusSessions(deleteFocusSessionById(id))}
+              />
             </div>
 
             {/* Card 2: Centerpiece Visual Countdown Timer */}
-            <div className="flex-1 p-4 rounded-3xl liquid-glass flex flex-col justify-between items-center relative min-h-0">
-              
+            <div className="order-1 md:order-2 flex-1 p-4 rounded-3xl liquid-glass flex flex-col justify-between items-center relative min-h-[290px] xl:min-h-0">
               {/* Status Header */}
-              <div className="w-full flex items-center justify-between text-[11px] font-mono text-slate-400 shrink-0">
-                <span className="flex items-center space-x-1.5 text-slate-200">
-                  <Activity className="w-3.5 h-3.5 animate-pulse text-slate-300" />
-                  <span>TIMER // {timerMode.toUpperCase()}</span>
+              <div className="w-full flex items-center justify-between text-[11px] font-mono zc-text-muted shrink-0">
+                <span className="flex items-center space-x-1.5 zc-text-secondary">
+                  <Activity className={`w-3.5 h-3.5 ${isTimerRunning ? 'animate-pulse text-emerald-400' : 'zc-text-muted'}`} />
+                  <span>TIMER // {timerMode.replace('_', ' ').toUpperCase()}</span>
                 </span>
-                <span className="px-2 py-0.5 rounded-full bg-white/[0.08] border border-white/10 text-slate-200 font-semibold text-[10px]">
+                <span className="px-2 py-0.5 rounded-full zc-badge font-semibold text-[10px]">
                   {isTimerRunning ? 'FLOW ACTIVE' : isTimerPaused ? 'PAUSED' : 'READY'}
                 </span>
               </div>
 
               {/* Active Layout Centerpiece */}
-              <div className="flex-1 flex flex-col items-center justify-center my-2 relative">
-                {/* 1. Zen Minimal (Breathing Silver/Neutral Ring) */}
+              <div className="flex-1 flex flex-col items-center justify-center my-2 relative w-full">
+                {/* 1. Zen Minimal */}
                 {designStyle === 'zen' && (
                   <div className="relative flex items-center justify-center">
                     <div
                       className={cn(
                         'absolute inset-4 rounded-full blur-2xl transition-all duration-1000',
-                        isTimerRunning ? 'bg-white/10 scale-105' : 'bg-white/5 scale-95'
+                        isTimerRunning ? 'bg-[var(--accent-glow)] scale-105' : 'opacity-40 scale-95'
                       )}
                     />
-                    <div className="relative w-48 h-48 sm:w-56 sm:h-56 flex items-center justify-center">
+                    <div className="relative w-44 h-44 sm:w-52 sm:h-52 xl:w-56 xl:h-56 flex items-center justify-center">
                       <svg className="w-full h-full -rotate-90 transform" viewBox="0 0 250 250">
                         <circle
                           cx="125"
                           cy="125"
                           r={circleRadius}
-                          className="stroke-slate-800/80"
+                          stroke="var(--track-bg)"
                           strokeWidth="5"
                           fill="transparent"
                         />
@@ -1225,7 +1384,7 @@ export default function ZenClockApp() {
                           cx="125"
                           cy="125"
                           r={circleRadius}
-                          stroke="url(#timer-neutral-grad)"
+                          stroke="url(#timer-theme-grad)"
                           strokeWidth="6"
                           strokeDasharray={circleCircumference}
                           strokeDashoffset={strokeOffset}
@@ -1234,23 +1393,22 @@ export default function ZenClockApp() {
                           className="transition-all duration-500 ease-linear"
                         />
                         <defs>
-                          <linearGradient id="timer-neutral-grad" x1="0%" y1="0%" x2="100%" y2="100%">
-                            <stop offset="0%" stopColor="#ffffff" />
-                            <stop offset="50%" stopColor="#cbd5e1" />
-                            <stop offset="100%" stopColor="#94a3b8" />
+                          <linearGradient id="timer-theme-grad" x1="0%" y1="0%" x2="100%" y2="100%">
+                            <stop offset="0%" style={{ stopColor: 'var(--chart-line-start)' }} />
+                            <stop offset="100%" style={{ stopColor: 'var(--chart-line-end)' }} />
                           </linearGradient>
                         </defs>
                       </svg>
                       <div className="absolute flex flex-col items-center justify-center text-center">
-                        <span
+                        <button
                           onClick={() => setIsCustomPickerOpen(true)}
-                          className="text-4xl sm:text-5xl font-mono font-extrabold tracking-tight tabular text-white cursor-pointer hover:text-slate-200 transition-colors drop-shadow-[0_2px_12px_rgba(255,255,255,0.2)]"
-                          title="Click to edit duration"
+                          className="text-4xl sm:text-5xl font-mono font-extrabold tracking-tight tabular zc-text-primary hover:opacity-80 transition-opacity"
+                          title="Click to set custom duration"
                         >
                           {formatTime(remaining)}
-                        </span>
-                        <span className="text-[10px] font-mono tracking-widest text-slate-400 uppercase mt-1">
-                          {isTimerRunning ? 'Focused' : 'Tap to edit'}
+                        </button>
+                        <span className="text-[10px] font-mono tracking-widest zc-text-muted uppercase mt-1">
+                          {isTimerRunning ? `${elapsedFocusSec}s elapsed` : 'Tap to edit'}
                         </span>
                       </div>
                     </div>
@@ -1259,7 +1417,7 @@ export default function ZenClockApp() {
 
                 {/* 2. Studio Modern (Radial Bauhaus Dial) */}
                 {designStyle === 'studio' && (
-                  <div className="relative w-48 h-48 sm:w-56 sm:h-56 flex items-center justify-center">
+                  <div className="relative w-44 h-44 sm:w-52 sm:h-52 xl:w-56 xl:h-56 flex items-center justify-center">
                     <svg className="w-full h-full -rotate-90 transform" viewBox="0 0 260 260">
                       {Array.from({ length: 48 }).map((_, i) => {
                         const rad = (i / 48) * 360 * (Math.PI / 180);
@@ -1267,88 +1425,87 @@ export default function ZenClockApp() {
                         const isMajor = i % 4 === 0;
                         const r1 = isMajor ? 102 : 108;
                         const r2 = 118;
-                        const x1 = 130 + r1 * Math.cos(rad);
-                        const y1 = 130 + r1 * Math.sin(rad);
-                        const x2 = 130 + r2 * Math.cos(rad);
-                        const y2 = 130 + r2 * Math.sin(rad);
                         return (
                           <line
                             key={i}
-                            x1={x1}
-                            y1={y1}
-                            x2={x2}
-                            y2={y2}
-                            stroke={isDone ? '#ffffff' : 'rgba(148, 163, 184, 0.25)'}
+                            x1={130 + r1 * Math.cos(rad)}
+                            y1={130 + r1 * Math.sin(rad)}
+                            x2={130 + r2 * Math.cos(rad)}
+                            y2={130 + r2 * Math.sin(rad)}
+                            stroke={isDone ? 'var(--accent-primary)' : 'var(--track-bg)'}
                             strokeWidth={isMajor ? 3 : 1.5}
                             strokeLinecap="round"
                           />
                         );
                       })}
                     </svg>
-                    <div className="absolute inset-8 rounded-full bg-black/60 border border-white/10 backdrop-blur-xl flex flex-col items-center justify-center">
-                      <span
+                    <div className="absolute inset-8 rounded-full zc-inset backdrop-blur-xl flex flex-col items-center justify-center shadow-inner">
+                      <button
                         onClick={() => setIsCustomPickerOpen(true)}
-                        className="text-4xl sm:text-5xl font-mono font-extrabold tracking-tight tabular text-white cursor-pointer hover:text-slate-200 transition-colors"
+                        className="text-3xl sm:text-4xl font-mono font-extrabold tracking-tight tabular zc-text-primary hover:opacity-80 transition-opacity"
                       >
                         {formatTime(remaining)}
-                      </span>
-                      <span className="text-[10px] font-mono text-slate-400 tracking-wider mt-1">
+                      </button>
+                      <span className="text-[10px] font-mono zc-text-muted tracking-wider mt-1">
                         {Math.round(timerProgress * 100)}% COMPLETE
                       </span>
                     </div>
                   </div>
                 )}
 
-                {/* 3. Cyber Neon (HUD Container) */}
+                {/* 3. Cyber HUD Container */}
                 {designStyle === 'cyber' && (
-                  <div className="w-full max-w-xs p-4 rounded-2xl bg-black/70 border border-white/20 shadow-[0_0_24px_rgba(255,255,255,0.08)] flex flex-col justify-between">
-                    <div className="flex items-center justify-between text-[10px] font-mono text-slate-300 pb-1 border-b border-white/10">
+                  <div className="w-full max-w-xs p-4 rounded-2xl zc-inset shadow-md flex flex-col justify-between">
+                    <div className="flex items-center justify-between text-[10px] font-mono zc-text-muted pb-1 border-b zc-divider">
                       <span>SYS://FOCUS_CORE</span>
-                      <span>STATUS: {isTimerRunning ? 'RUN' : 'HALT'}</span>
+                      <span>STATUS: {isTimerRunning ? 'RUN' : isTimerPaused ? 'HOLD' : 'HALT'}</span>
                     </div>
                     <div className="text-center my-3">
-                      <span
+                      <button
                         onClick={() => setIsCustomPickerOpen(true)}
-                        className="text-4xl sm:text-5xl font-mono font-black text-white drop-shadow-[0_0_12px_rgba(255,255,255,0.4)] cursor-pointer tabular"
+                        className="text-4xl sm:text-5xl font-mono font-black zc-text-primary cursor-pointer tabular"
                       >
                         {formatTime(remaining)}
-                      </span>
+                      </button>
                     </div>
-                    <div className="w-full bg-slate-900 h-1.5 rounded-full overflow-hidden border border-white/10">
+                    <div className="w-full h-1.5 rounded-full overflow-hidden" style={{ backgroundColor: 'var(--track-bg)' }}>
                       <div
-                        className="bg-white h-full shadow-[0_0_10px_rgba(255,255,255,0.8)] transition-all duration-200"
-                        style={{ width: `${timerProgress * 100}%` }}
+                        className="h-full transition-all duration-200"
+                        style={{
+                          width: `${timerProgress * 100}%`,
+                          backgroundColor: 'var(--accent-primary)',
+                        }}
                       />
                     </div>
                   </div>
                 )}
 
-                {/* 4. Spatial 3D (Gyroscopic Halo) */}
+                {/* 4. Spatial 3D Halo */}
                 {designStyle === 'spatial' && (
-                  <div className="relative w-48 h-48 sm:w-56 sm:h-56 rounded-full bg-black/60 border border-white/15 backdrop-blur-xl shadow-2xl flex flex-col items-center justify-center p-4">
-                    <div className="w-5 h-5 text-slate-300 animate-spin mb-1">
+                  <div className="relative w-44 h-44 sm:w-52 sm:h-52 xl:w-56 xl:h-56 rounded-full zc-inset backdrop-blur-xl shadow-lg flex flex-col items-center justify-center p-4">
+                    <div className="w-5 h-5 zc-text-secondary animate-spin mb-1">
                       <Layers className="w-5 h-5" />
                     </div>
-                    <span
+                    <button
                       onClick={() => setIsCustomPickerOpen(true)}
-                      className="text-4xl sm:text-5xl font-mono font-bold text-white drop-shadow-[0_2px_10px_rgba(0,0,0,0.5)] cursor-pointer tabular"
+                      className="text-4xl sm:text-5xl font-mono font-bold zc-text-primary cursor-pointer tabular"
                     >
                       {formatTime(remaining)}
-                    </span>
-                    <span className="text-[10px] font-mono uppercase tracking-widest text-slate-400 mt-1">
-                      Spatial Active
+                    </button>
+                    <span className="text-[10px] font-mono uppercase tracking-widest zc-text-muted mt-1">
+                      {isTimerRunning ? 'Spatial Active' : 'Spatial Ready'}
                     </span>
                   </div>
                 )}
               </div>
 
               {/* Bottom Quick Preset Pills */}
-              <div className="flex items-center space-x-1 sm:space-x-1.5 overflow-x-auto max-w-full py-1 shrink-0">
+              <div className="flex items-center space-x-1 sm:space-x-1.5 overflow-x-auto no-scrollbar max-w-full py-1 shrink-0">
                 {QUICK_PRESETS.map((p) => (
                   <button
                     key={p.label}
                     onClick={() => addQuickSeconds(p.sec)}
-                    className="px-2 py-0.5 rounded-lg text-xs font-mono font-medium text-slate-300 liquid-btn hover:text-white hover:border-white/25 transition-all shrink-0"
+                    className="px-2.5 py-1 rounded-lg text-xs font-mono font-medium zc-pill shrink-0"
                   >
                     {p.label}
                   </button>
@@ -1357,38 +1514,50 @@ export default function ZenClockApp() {
             </div>
           </div>
 
-          {/* COLUMN 2 (4 Cols): SESSION CONFIGURATION & MOTIVATIONAL WISDOM */}
-          <div className="lg:col-span-4 flex flex-col justify-between gap-3 min-h-0">
+          {/* COLUMN 2 (Middle on Desktop, Right on Tablet): SESSION CONTROLS + INTERACTIVE AQUARIUM / WISDOM */}
+          <div className="md:col-span-1 xl:col-span-4 flex flex-col justify-between gap-3 sm:gap-4 min-h-0">
             
-            {/* Card 3: Session Controls & Sound Chamber */}
-            <div className="p-4 rounded-3xl liquid-glass flex flex-col justify-between space-y-3 shrink-0">
-              <div className="flex items-center justify-between pb-2 border-b border-white/[0.08]">
-                <h3 className="text-xs font-bold text-white tracking-wide flex items-center space-x-1.5">
-                  <SlidersHorizontal className="w-3.5 h-3.5 text-slate-300" />
+            {/* Card 3: Session Controls & Audio Mixer */}
+            <div className="p-4 rounded-3xl liquid-glass flex flex-col justify-between space-y-3 shrink-0 relative z-10">
+              <div className="flex items-center justify-between pb-2 border-b zc-divider">
+                <h3 className="text-xs font-bold zc-text-primary tracking-wide flex items-center space-x-1.5">
+                  <SlidersHorizontal className="w-3.5 h-3.5 zc-text-secondary" />
                   <span>Session Controls</span>
                 </h3>
-                <span className="text-[10px] font-mono text-slate-400">Audio &amp; Presets</span>
+                <span className="text-[10px] font-mono zc-text-muted">Audio &amp; Controls</span>
               </div>
 
-              {/* Master Start / Pause / Reset Buttons Row */}
+              {/* Primary Timer Actions */}
               <div className="flex items-center space-x-2">
                 <button
                   onClick={resetTimer}
-                  className="p-3 rounded-2xl liquid-btn text-slate-300 hover:text-white transition-all active:scale-95"
+                  className="p-3 rounded-2xl liquid-btn transition-all active:scale-95 min-h-[44px] flex items-center justify-center"
                   title="Reset Timer"
+                  aria-label="Reset timer"
                 >
                   <RotateCcw className="w-4 h-4" />
                 </button>
 
                 <button
                   onClick={!isTimerRunning && !isTimerPaused ? startTimer : isTimerRunning ? pauseTimer : resumeTimer}
-                  className="flex-1 py-3 px-4 rounded-2xl palette-glow-btn font-extrabold text-sm flex items-center justify-center space-x-2 transition-all active:scale-95"
+                  className="flex-1 py-3 px-4 rounded-2xl palette-glow-btn font-extrabold text-sm flex items-center justify-center space-x-2 transition-all active:scale-95 min-h-[44px]"
                 >
                   {!isTimerRunning && !isTimerPaused && <Play className="w-4 h-4 fill-current" />}
                   {isTimerRunning && <Pause className="w-4 h-4 fill-current" />}
                   {isTimerPaused && <Play className="w-4 h-4 fill-current" />}
                   <span>{!isTimerRunning && !isTimerPaused ? 'START FOCUS' : isTimerRunning ? 'PAUSE' : 'RESUME'}</span>
                 </button>
+
+                {canFinishEarly && (
+                  <button
+                    onClick={finishSessionEarly}
+                    className="p-3 rounded-2xl liquid-btn text-emerald-500 border-emerald-500/35 hover:bg-emerald-500/15 transition-all active:scale-95 min-h-[44px] flex items-center justify-center"
+                    title={`Finish early & log ${elapsedFocusSec}s worked`}
+                    aria-label="Finish session early and log focus time"
+                  >
+                    <CheckCircle2 className="w-4 h-4" />
+                  </button>
+                )}
 
                 <button
                   onClick={() => {
@@ -1398,132 +1567,88 @@ export default function ZenClockApp() {
                     setCustomSeconds(sp.seconds);
                     setIsCustomPickerOpen(true);
                   }}
-                  className="p-3 rounded-2xl liquid-btn text-slate-300 hover:text-white transition-all active:scale-95"
+                  className="p-3 rounded-2xl liquid-btn transition-all active:scale-95 min-h-[44px] flex items-center justify-center"
                   title="Configure Custom Time"
+                  aria-label="Open custom duration picker"
                 >
                   <Clock className="w-4 h-4" />
                 </button>
               </div>
 
-              {/* Active Sound Card & Volume Slider */}
-              <div className="p-3 rounded-2xl liquid-btn space-y-2">
-                <div className="flex items-center justify-between text-xs">
-                  <div className="flex items-center space-x-1.5">
-                    <Bell className="w-3.5 h-3.5 text-slate-300" />
-                    <span className="font-semibold text-slate-200">
+              {/* Active Alarm & Volume Slider */}
+              <div className="p-3 rounded-2xl zc-inset space-y-2">
+                <div className="flex items-center justify-between text-xs gap-2">
+                  <div className="flex items-center space-x-1.5 min-w-0">
+                    <Bell className="w-3.5 h-3.5 zc-text-secondary shrink-0" />
+                    <span className="font-semibold zc-text-secondary truncate">
                       {SOUND_DEFINITIONS.find((s) => s.id === selectedSound)?.name}
                     </span>
                   </div>
                   <button
                     onClick={() => handlePreviewSound(selectedSound)}
-                    className="px-2 py-0.5 rounded-lg text-[10px] font-mono bg-white/[0.08] text-slate-200 border border-white/10 hover:bg-white/[0.14] transition-all"
+                    className="px-2.5 py-1 rounded-lg text-[10px] font-mono zc-pill shrink-0"
                   >
                     {previewingId === selectedSound ? 'Stop' : 'Preview'}
                   </button>
                 </div>
-                <div className="flex items-center space-x-2 pt-1">
-                  <span className="text-[10px] font-mono text-slate-400 w-12">Vol: {Math.round(volume * 100)}%</span>
+                <div className="flex items-center space-x-2.5 pt-1">
+                  <span className="text-[10px] font-mono zc-text-muted w-14 shrink-0 tabular">
+                    Vol: {Math.round(volume * 100)}%
+                  </span>
                   <input
                     type="range"
                     min="0"
                     max="1"
                     step="0.01"
                     value={volume}
-                    onChange={(e) => {
-                      const v = parseFloat(e.target.value);
-                      setVolume(v);
-                      updateVolume(v, isMuted);
-                    }}
-                    onInput={(e) => {
-                      const v = parseFloat((e.target as HTMLInputElement).value);
-                      setVolume(v);
-                      updateVolume(v, isMuted);
-                      playVolumeFeedbackChirp();
-                    }}
-                    className="w-full h-1.5 bg-slate-800 rounded-lg appearance-none cursor-pointer accent-slate-200"
+                    aria-label="Master Volume"
+                    onChange={(e) => handleVolumeChange(parseFloat(e.target.value), false)}
+                    onInput={(e) => handleVolumeChange(parseFloat((e.target as HTMLInputElement).value), true)}
+                    className="w-full zc-range"
                   />
                 </div>
               </div>
             </div>
 
-            {/* Card 4: Motivational Engine & Wisdom */}
-            <div className="flex-1 p-4 rounded-3xl liquid-glass flex flex-col justify-between min-h-0">
-              <div className="flex items-center justify-between pb-2 border-b border-white/[0.08] shrink-0">
-                <div className="flex items-center space-x-1.5">
-                  <Quote className="w-3.5 h-3.5 text-slate-300" />
-                  <span className="text-xs font-bold text-white tracking-wide">Wisdom Feed</span>
-                </div>
-                <div className="flex items-center space-x-1.5">
-                  <span className="text-[9px] font-mono text-slate-400 bg-white/[0.04] px-1.5 py-0.5 rounded border border-white/[0.08]">
-                    60s
-                  </span>
-                  <button
-                    onClick={handleNextQuote}
-                    className="p-1 rounded-lg hover:bg-white/10 text-slate-400 hover:text-white transition-colors"
-                    title="Next Quote"
-                  >
-                    <SkipForward className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              </div>
-
-              {/* Quote Body */}
-              <div className="my-auto py-2 quote-fade">
-                <p className="italic text-slate-200 text-xs sm:text-sm leading-relaxed">
-                  &ldquo;{currentQuote.text}&rdquo;
-                </p>
-                <span className="text-[11px] text-slate-400 font-medium block mt-2">
-                  — {currentQuote.author}
-                </span>
-              </div>
-
-              {/* Session Progress Note */}
-              <div className="pt-2 border-t border-white/[0.06] flex items-center justify-between text-[11px] text-slate-400 shrink-0">
-                <span>Next quote in auto-rotation</span>
-                <span className="font-mono text-slate-300">Quote #{quoteIndex + 1}/50</span>
-              </div>
-            </div>
+            {/* Card 4: Interactive Three.js Digital Aquarium (Default) & 100-Entry Wisdom Feed (Flip Toggle) */}
+            <WisdomAquariumCard theme={theme} isMasterMuted={isMuted} />
           </div>
 
-          {/* COLUMN 3 (4 Cols): OBSERVATORY (ANALOG CLOCK) & CHRONOGRAPH */}
-          <div className="lg:col-span-4 flex flex-col justify-between gap-3 min-h-0">
+          {/* COLUMN 3 (Right on Desktop; 2-Column Bottom Row on Tablet): OBSERVATORY + CHRONOGRAPH */}
+          <div className="md:col-span-2 xl:col-span-4 grid grid-cols-1 md:grid-cols-2 xl:flex xl:flex-col gap-3 sm:gap-4 min-h-0">
             
             {/* Card 5: Live Observatory (Analog Clock) */}
-            <div className="p-3.5 sm:p-4 rounded-3xl liquid-glass flex items-center justify-between min-h-0 shrink-0">
-              {/* Analog Clock Dial */}
-              <div className="relative w-32 h-32 sm:w-36 sm:h-36 shrink-0">
-                <svg viewBox="0 0 200 200" className="w-full h-full drop-shadow-lg">
-                  {/* Outer Bezel */}
+            <div className="p-3.5 sm:p-4 rounded-3xl liquid-glass flex items-center justify-between min-h-0 shrink-0 relative z-10">
+              {/* Theme-Reactive SVG Clock Face */}
+              <div className="relative w-28 h-28 sm:w-32 sm:h-32 xl:w-36 xl:h-36 shrink-0">
+                <svg viewBox="0 0 200 200" className="w-full h-full drop-shadow-md">
                   <circle
                     cx="100"
                     cy="100"
                     r="95"
-                    className="fill-black/60 stroke-white/15"
+                    fill="var(--clock-bezel)"
+                    stroke="var(--glass-card-border)"
                     strokeWidth="2"
                   />
                   <circle
                     cx="100"
                     cy="100"
-                    r="90"
-                    className="fill-black/80 stroke-white/[0.06]"
+                    r="89"
+                    fill="var(--clock-face)"
+                    stroke="var(--divider)"
                     strokeWidth="1"
                   />
 
-                  {/* Dial Hour Ticks */}
                   {Array.from({ length: 12 }).map((_, i) => {
                     const rad = (i * 30 * Math.PI) / 180;
-                    const x1 = 100 + 76 * Math.sin(rad);
-                    const y1 = 100 - 76 * Math.cos(rad);
-                    const x2 = 100 + 86 * Math.sin(rad);
-                    const y2 = 100 - 86 * Math.cos(rad);
                     return (
                       <line
                         key={i}
-                        x1={x1}
-                        y1={y1}
-                        x2={x2}
-                        y2={y2}
-                        stroke={i % 3 === 0 ? '#ffffff' : '#64748b'}
+                        x1={100 + 75 * Math.sin(rad)}
+                        y1={100 - 75 * Math.cos(rad)}
+                        x2={100 + 85 * Math.sin(rad)}
+                        y2={100 - 85 * Math.cos(rad)}
+                        stroke={i % 3 === 0 ? 'var(--clock-tick-major)' : 'var(--clock-tick-minor)'}
                         strokeWidth={i % 3 === 0 ? 2.5 : 1.2}
                         strokeLinecap="round"
                       />
@@ -1531,60 +1656,95 @@ export default function ZenClockApp() {
                   })}
 
                   {/* Date Display Box */}
-                  <rect x="132" y="91" width="24" height="18" rx="3" className="fill-slate-900 border border-white/20" />
-                  <text x="144" y="104" textAnchor="middle" className="text-[9px] font-bold fill-slate-200 tabular">
+                  <rect
+                    x="132"
+                    y="91"
+                    width="24"
+                    height="18"
+                    rx="3"
+                    fill="var(--clock-date-bg)"
+                    stroke="var(--glass-card-border)"
+                    strokeWidth="1"
+                  />
+                  <text
+                    x="144"
+                    y="104"
+                    textAnchor="middle"
+                    className="text-[9px] font-bold tabular"
+                    fill="var(--fg-primary)"
+                  >
                     {dayOfMonth}
                   </text>
 
-                  {/* Hour Hand */}
+                  {/* Hands */}
                   <g transform={`rotate(${hrAngle}, 100, 100)`}>
-                    <line x1="100" y1="110" x2="100" y2="52" stroke="#f8fafc" strokeWidth="4" strokeLinecap="round" />
+                    <line
+                      x1="100"
+                      y1="110"
+                      x2="100"
+                      y2="52"
+                      stroke="var(--clock-hand-hour)"
+                      strokeWidth="4"
+                      strokeLinecap="round"
+                    />
                   </g>
-                  {/* Minute Hand */}
                   <g transform={`rotate(${minAngle}, 100, 100)`}>
-                    <line x1="100" y1="115" x2="100" y2="30" stroke="#cbd5e1" strokeWidth="2.8" strokeLinecap="round" />
+                    <line
+                      x1="100"
+                      y1="115"
+                      x2="100"
+                      y2="30"
+                      stroke="var(--clock-hand-min)"
+                      strokeWidth="2.8"
+                      strokeLinecap="round"
+                    />
                   </g>
-                  {/* Second Hand (Continuous Sweep) */}
                   <g transform={`rotate(${secAngle}, 100, 100)`}>
-                    <line x1="100" y1="120" x2="100" y2="22" stroke="#e2e8f0" strokeWidth="1.5" strokeLinecap="round" />
-                    <circle cx="100" cy="112" r="3" fill="#e2e8f0" />
+                    <line
+                      x1="100"
+                      y1="120"
+                      x2="100"
+                      y2="22"
+                      stroke="var(--clock-hand-sec)"
+                      strokeWidth="1.6"
+                      strokeLinecap="round"
+                    />
+                    <circle cx="100" cy="112" r="3" fill="var(--clock-hand-sec)" />
                   </g>
 
-                  {/* Pinion */}
-                  <circle cx="100" cy="100" r="4" className="fill-slate-200" />
-                  <circle cx="100" cy="100" r="1.5" fill="#ffffff" />
+                  <circle cx="100" cy="100" r="4" fill="var(--clock-hand-hour)" />
+                  <circle cx="100" cy="100" r="1.5" fill="var(--clock-hand-sec)" />
                 </svg>
               </div>
 
               {/* Time Readout & Telemetry */}
-              <div className="flex-1 pl-4 flex flex-col justify-center space-y-1.5 min-w-0">
-                <span className="text-[10px] font-mono uppercase tracking-widest text-slate-400 flex items-center space-x-1">
-                  <Globe className="w-3 h-3 text-slate-300" />
+              <div className="flex-1 pl-3 sm:pl-4 flex flex-col justify-center space-y-1.5 min-w-0">
+                <span className="text-[10px] font-mono uppercase tracking-widest zc-text-muted flex items-center space-x-1">
+                  <Globe className="w-3 h-3 shrink-0" />
                   <span className="truncate">{timezone}</span>
                 </span>
 
-                <div className="text-xl sm:text-2xl font-mono font-bold tracking-tight tabular text-white">
+                <div className="text-xl sm:text-2xl font-mono font-bold tracking-tight tabular zc-text-primary">
                   {use24Hour ? clockDigital24 : clockDigital12}
                   {!use24Hour && (
-                    <span className="text-xs font-semibold text-slate-400 ml-1.5">{ampm}</span>
+                    <span className="text-xs font-semibold zc-text-muted ml-1.5">{ampm}</span>
                   )}
                 </div>
 
-                <div className="text-xs font-medium text-slate-300">
+                <div className="text-xs font-medium zc-text-secondary">
                   {formattedDate}
                 </div>
 
-                {/* Sweep & 12/24H Toggles */}
                 <div className="flex items-center space-x-2 pt-1">
                   <button
                     onClick={() => setSmoothSweep((s) => !s)}
-                    className="text-[10px] px-2 py-0.5 rounded-md font-mono liquid-btn text-slate-300 hover:text-white transition-colors"
+                    className="text-[10px] px-2.5 py-1 rounded-md font-mono zc-pill"
                   >
                     {smoothSweep ? 'Sweep' : 'Tick'}
                   </button>
                   <button
                     onClick={() => setUse24Hour((h) => !h)}
-                    className="text-[10px] px-2 py-0.5 rounded-md font-mono liquid-btn text-slate-300 hover:text-white transition-colors"
+                    className="text-[10px] px-2.5 py-1 rounded-md font-mono zc-pill"
                   >
                     {use24Hour ? '24H' : '12H'}
                   </button>
@@ -1593,31 +1753,30 @@ export default function ZenClockApp() {
             </div>
 
             {/* Card 6: Precision Chronograph & Laps */}
-            <div className="flex-1 p-3.5 sm:p-4 rounded-3xl liquid-glass flex flex-col justify-between min-h-0">
-              {/* Header */}
-              <div className="flex items-center justify-between pb-2 border-b border-white/[0.08] shrink-0">
-                <div className="flex items-center space-x-1.5 text-xs font-semibold uppercase tracking-wider text-slate-400">
-                  <Watch className="w-3.5 h-3.5 text-slate-300" />
+            <div className="flex-1 p-3.5 sm:p-4 rounded-3xl liquid-glass flex flex-col justify-between min-h-[210px] xl:min-h-0 relative z-10">
+              <div className="flex items-center justify-between pb-2 border-b zc-divider shrink-0">
+                <div className="flex items-center space-x-1.5 text-xs font-semibold uppercase tracking-wider zc-text-muted">
+                  <Watch className="w-3.5 h-3.5 zc-text-secondary" />
                   <span>Chronograph</span>
                 </div>
                 {laps.length > 0 && (
                   <button
                     onClick={copyLapsToClipboard}
-                    className="text-[11px] text-slate-400 hover:text-white flex items-center space-x-1 transition-colors"
+                    className="text-[11px] zc-text-muted hover:zc-text-primary flex items-center space-x-1 transition-colors"
                     title="Copy Laps"
                   >
-                    {copiedLaps ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                    {copiedLaps ? <Check className="w-3 h-3 text-emerald-500" /> : <Copy className="w-3 h-3" />}
                     <span>{copiedLaps ? 'Copied' : 'Copy'}</span>
                   </button>
                 )}
               </div>
 
-              {/* Stopwatch Large Display */}
+              {/* Stopwatch Digital Readout */}
               <div className="flex items-baseline justify-center my-2 shrink-0">
-                <span className="text-4xl sm:text-5xl font-mono font-bold tracking-tight tabular text-white">
+                <span className="text-4xl sm:text-5xl font-mono font-bold tracking-tight tabular zc-text-primary">
                   {swFormatted.main}
                 </span>
-                <span className="text-xl sm:text-2xl font-mono font-semibold text-slate-300 ml-1.5 tabular">
+                <span className="text-xl sm:text-2xl font-mono font-semibold zc-text-muted ml-1.5 tabular">
                   .{swFormatted.cs}
                 </span>
               </div>
@@ -1627,7 +1786,7 @@ export default function ZenClockApp() {
                 {!isSwRunning && !isSwPaused && (
                   <button
                     onClick={startStopwatch}
-                    className="flex-1 py-1.5 px-4 rounded-xl palette-glow-btn text-white font-semibold text-xs flex items-center justify-center space-x-1.5 shadow-sm transition-all"
+                    className="flex-1 py-2 px-4 rounded-xl palette-glow-btn font-semibold text-xs flex items-center justify-center space-x-1.5 shadow-sm transition-all min-h-[38px]"
                   >
                     <Play className="w-3.5 h-3.5 fill-current" />
                     <span>Start</span>
@@ -1638,14 +1797,14 @@ export default function ZenClockApp() {
                   <>
                     <button
                       onClick={recordLap}
-                      className="flex-1 py-1.5 px-3 rounded-xl liquid-btn text-slate-200 font-semibold text-xs flex items-center justify-center space-x-1 transition-all"
+                      className="flex-1 py-2 px-3 rounded-xl liquid-btn font-semibold text-xs flex items-center justify-center space-x-1 transition-all min-h-[38px]"
                     >
-                      <Flag className="w-3.5 h-3.5 text-slate-300" />
+                      <Flag className="w-3.5 h-3.5" />
                       <span>Lap</span>
                     </button>
                     <button
                       onClick={pauseStopwatch}
-                      className="flex-1 py-1.5 px-3 rounded-xl bg-amber-600 hover:bg-amber-500 text-white font-semibold text-xs flex items-center justify-center space-x-1 transition-all"
+                      className="flex-1 py-2 px-3 rounded-xl bg-amber-600 hover:bg-amber-500 text-white font-semibold text-xs flex items-center justify-center space-x-1 transition-all min-h-[38px]"
                     >
                       <Pause className="w-3.5 h-3.5 fill-current" />
                       <span>Pause</span>
@@ -1657,14 +1816,14 @@ export default function ZenClockApp() {
                   <>
                     <button
                       onClick={resetStopwatch}
-                      className="flex-1 py-1.5 px-3 rounded-xl liquid-btn text-slate-300 font-semibold text-xs flex items-center justify-center space-x-1 transition-all"
+                      className="flex-1 py-2 px-3 rounded-xl liquid-btn font-semibold text-xs flex items-center justify-center space-x-1 transition-all min-h-[38px]"
                     >
                       <RotateCcw className="w-3.5 h-3.5" />
                       <span>Reset</span>
                     </button>
                     <button
                       onClick={resumeStopwatch}
-                      className="flex-1 py-1.5 px-3 rounded-xl palette-glow-btn text-white font-semibold text-xs flex items-center justify-center space-x-1 transition-all"
+                      className="flex-1 py-2 px-3 rounded-xl palette-glow-btn font-semibold text-xs flex items-center justify-center space-x-1 transition-all min-h-[38px]"
                     >
                       <Play className="w-3.5 h-3.5 fill-current" />
                       <span>Resume</span>
@@ -1674,9 +1833,9 @@ export default function ZenClockApp() {
               </div>
 
               {/* Scrollable Lap Records List */}
-              <div className="flex-1 min-h-[70px] max-h-[110px] overflow-y-auto divide-y divide-white/[0.06] text-xs font-mono mt-1">
+              <div className="flex-1 min-h-[70px] max-h-[115px] overflow-y-auto divide-y zc-divider text-xs font-mono mt-1">
                 {laps.length === 0 ? (
-                  <div className="h-full flex items-center justify-center text-slate-500 text-[11px] italic">
+                  <div className="h-full flex items-center justify-center zc-text-faint text-[11px] italic">
                     Press &quot;Lap&quot; while running to record splits
                   </div>
                 ) : (
@@ -1691,15 +1850,15 @@ export default function ZenClockApp() {
                         className={cn(
                           'flex items-center justify-between py-1 px-1 transition-colors',
                           isFastest
-                            ? 'text-emerald-400 font-semibold'
+                            ? 'text-emerald-500 font-semibold'
                             : isSlowest
-                            ? 'text-rose-400 font-semibold'
-                            : 'text-slate-300'
+                            ? 'text-rose-500 font-semibold'
+                            : 'zc-text-secondary'
                         )}
                       >
-                        <span className="text-slate-400 w-10">#{lap.lapNumber}</span>
+                        <span className="zc-text-muted w-10">#{lap.lapNumber}</span>
                         <span className="tabular">+{split.main}.{split.cs}</span>
-                        <span className="text-slate-500 tabular text-[11px]">{total.main}.{total.cs}</span>
+                        <span className="zc-text-faint tabular text-[11px]">{total.main}.{total.cs}</span>
                       </div>
                     );
                   })
@@ -1710,35 +1869,33 @@ export default function ZenClockApp() {
         </main>
 
         {/* ───── BOTTOM FOOTER & TELEMETRY PILL ───── */}
-        <footer className="relative z-20 w-full px-4 sm:px-6 py-2 border-t border-white/[0.08] liquid-header flex items-center justify-between text-xs text-slate-400 shrink-0">
-          {/* Left Telemetry Pill */}
-          <div className="flex items-center space-x-2.5">
-            {/* IP Weather */}
-            {weather && (
-              <div className="flex items-center space-x-1.5 px-3 py-1 rounded-full liquid-btn text-[11px] font-medium text-slate-200">
-                <span className="text-sm">{weather.icon}</span>
-                <span className="font-mono font-bold text-white">{weather.temp}°C</span>
-                <span className="text-slate-500">•</span>
-                <span className="text-slate-300 truncate max-w-[90px]">{weather.city}</span>
-              </div>
-            )}
+        <footer className="relative z-20 w-full px-3 sm:px-6 py-2 liquid-footer rounded-b-[22px] sm:rounded-b-[32px] xl:rounded-b-[40px] flex flex-wrap items-center justify-between gap-2 text-xs zc-text-muted shrink-0">
+          {/* Left Telemetry Pills */}
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center space-x-1.5 px-2.5 py-1 rounded-full liquid-btn text-[11px] font-medium">
+              <span className="text-sm leading-none">{weather.icon}</span>
+              <span className="font-mono font-bold zc-text-primary tabular">{weather.temp}°C</span>
+              <span className="zc-text-faint">•</span>
+              <span className="zc-text-secondary truncate max-w-[95px]">{weather.city}</span>
+            </div>
 
-            {/* Cultural Calendars */}
-            <div className="hidden sm:flex items-center space-x-1.5 px-3 py-1 rounded-full liquid-btn text-[11px] font-medium text-slate-300">
-              <span className="text-emerald-400">🇧🇩 {banglaDate}</span>
-              <span className="text-slate-500">•</span>
-              <span className="text-slate-200">🌙 {hijriDate}</span>
+            <div className="flex items-center space-x-1.5 px-2.5 py-1 rounded-full liquid-btn text-[11px] font-medium">
+              <span className="text-emerald-500 font-medium">🇧🇩 {banglaDate}</span>
+              <span className="hidden sm:inline zc-text-faint">•</span>
+              <span className="hidden sm:inline zc-text-secondary">🌙 {hijriDate}</span>
             </div>
           </div>
 
-          {/* Right Keyboard Shortcuts */}
-          <div className="flex items-center space-x-3 text-[11px] text-slate-400">
-            <span className="hidden md:inline">[Space] Start / Dismiss</span>
-            <span className="hidden md:inline">•</span>
-            <span className="hidden md:inline">[ESC] Close / Fullscreen</span>
-            <span className="hidden md:inline">•</span>
-            <span className="hidden md:inline">[M] Mute</span>
-            <span>Alarm: <strong className="text-slate-200 font-semibold">{SOUND_DEFINITIONS.find((s) => s.id === selectedSound)?.name}</strong></span>
+          {/* Right Shortcuts & Alarm Status */}
+          <div className="flex items-center space-x-3 text-[11px] zc-text-muted">
+            <span className="hidden xl:inline">[Space] Start / Dismiss</span>
+            <span className="hidden xl:inline">•</span>
+            <span className="hidden xl:inline">[ESC] Close</span>
+            <span className="hidden xl:inline">•</span>
+            <span className="hidden xl:inline">[M] Mute</span>
+            <span>
+              Alarm: <strong className="zc-text-primary font-semibold">{SOUND_DEFINITIONS.find((s) => s.id === selectedSound)?.name}</strong>
+            </span>
           </div>
         </footer>
       </div>
@@ -1748,15 +1905,15 @@ export default function ZenClockApp() {
         <>
           <div className="fixed inset-0 z-50 pointer-events-none alarm-active opacity-90 transition-opacity" />
           <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-            <div className="relative w-full max-w-md p-8 rounded-3xl bg-black/95 border-2 border-red-500 text-center text-white shadow-[0_0_80px_rgba(239,68,68,0.8)] backdrop-blur-2xl">
+            <div className="relative w-full max-w-md p-7 sm:p-8 rounded-3xl zc-modal border-2 border-red-500 text-center shadow-[0_0_80px_rgba(239,68,68,0.75)]">
               <div className="w-16 h-16 mx-auto mb-4 rounded-full bg-red-500/20 border-2 border-red-500 flex items-center justify-center animate-pulse">
-                <BellRing className="w-8 h-8 text-red-400" />
+                <BellRing className="w-8 h-8 text-red-500" />
               </div>
-              <h2 className="text-3xl font-black uppercase tracking-tight">Time&apos;s Up!</h2>
-              <p className="text-base font-medium text-red-200 mt-2">{alarmMessage}</p>
+              <h2 className="text-3xl font-black uppercase tracking-tight zc-text-primary">Time&apos;s Up!</h2>
+              <p className="text-base font-medium text-red-500 mt-2">{alarmMessage}</p>
 
               {isMuted && (
-                <div className="inline-flex items-center space-x-1.5 mt-2 px-3 py-0.5 rounded-full bg-slate-900 border border-red-500/40 text-xs font-semibold text-red-300">
+                <div className="inline-flex items-center space-x-1.5 mt-3 px-3 py-0.5 rounded-full zc-inset border-red-500/40 text-xs font-semibold text-red-500">
                   <VolumeX className="w-3.5 h-3.5" />
                   <span>Audio Muted • Visual Alert Active</span>
                 </div>
@@ -1765,12 +1922,12 @@ export default function ZenClockApp() {
               <button
                 onClick={dismissAlarmAlert}
                 autoFocus
-                className="w-full mt-6 py-3.5 rounded-2xl bg-red-600 hover:bg-red-500 active:bg-red-700 text-white font-extrabold text-lg uppercase tracking-wider shadow-lg shadow-red-500/50 transition-all flex items-center justify-center space-x-2"
+                className="w-full mt-6 py-3.5 rounded-2xl bg-red-600 hover:bg-red-500 active:bg-red-700 text-white font-extrabold text-lg uppercase tracking-wider shadow-lg shadow-red-500/40 transition-all flex items-center justify-center space-x-2"
               >
                 <BellOff className="w-5 h-5" />
                 <span>Dismiss Alarm</span>
               </button>
-              <p className="text-xs text-slate-400 mt-3">Press [Space] or [ESC] to stop</p>
+              <p className="text-xs zc-text-muted mt-3">Press [Space] or [ESC] to stop</p>
             </div>
           </div>
         </>
@@ -1778,28 +1935,35 @@ export default function ZenClockApp() {
 
       {/* ───── CUSTOM TIMER PICKER MODAL ───── */}
       {isCustomPickerOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-md">
-          <div className="w-full max-w-sm rounded-3xl bg-[#0d0f18] border border-white/20 p-6 shadow-2xl backdrop-blur-2xl">
-            <div className="flex items-center justify-between pb-3 border-b border-white/[0.08]">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 zc-modal-backdrop"
+          onClick={() => setIsCustomPickerOpen(false)}
+        >
+          <div
+            className="w-full max-w-sm rounded-3xl zc-modal p-6"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between pb-3 border-b zc-divider">
               <div className="flex items-center space-x-2">
-                <Clock className="w-4 h-4 text-slate-300" />
-                <h3 className="font-bold text-base text-white">Set Custom Duration</h3>
+                <Clock className="w-4 h-4 zc-text-secondary" />
+                <h3 className="font-bold text-base zc-text-primary">Set Custom Duration</h3>
               </div>
               <button
                 onClick={() => setIsCustomPickerOpen(false)}
-                className="p-1 rounded-full text-slate-400 hover:text-white transition-colors"
+                className="p-1.5 rounded-full zc-pill"
+                aria-label="Close custom timer dialog"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            {/* Spinner Selectors */}
-            <div className="flex items-center justify-center space-x-4 my-6">
+            <div className="flex items-center justify-center space-x-3 sm:space-x-4 my-6">
               {/* Hours */}
               <div className="flex flex-col items-center">
                 <button
                   onClick={() => setCustomHours((h) => Math.min(23, h + 1))}
-                  className="p-1.5 rounded-lg liquid-btn text-slate-300 hover:text-white"
+                  className="p-2 rounded-lg liquid-btn"
+                  aria-label="Increase hours"
                 >
                   <Plus className="w-4 h-4" />
                 </button>
@@ -1809,24 +1973,27 @@ export default function ZenClockApp() {
                   max="23"
                   value={customHours}
                   onChange={(e) => setCustomHours(Math.max(0, Math.min(23, parseInt(e.target.value) || 0)))}
-                  className="text-3xl font-mono font-bold my-1 w-14 text-center bg-transparent text-white tabular"
+                  className="text-3xl font-mono font-bold my-1 w-14 text-center bg-transparent zc-text-primary tabular"
+                  aria-label="Custom hours"
                 />
                 <button
                   onClick={() => setCustomHours((h) => Math.max(0, h - 1))}
-                  className="p-1.5 rounded-lg liquid-btn text-slate-300 hover:text-white"
+                  className="p-2 rounded-lg liquid-btn"
+                  aria-label="Decrease hours"
                 >
                   <Minus className="w-4 h-4" />
                 </button>
-                <span className="text-[10px] font-semibold text-slate-400 uppercase mt-1">Hours</span>
+                <span className="text-[10px] font-semibold zc-text-muted uppercase mt-1">Hours</span>
               </div>
 
-              <span className="text-2xl font-mono font-bold text-slate-500 pb-5">:</span>
+              <span className="text-2xl font-mono font-bold zc-text-faint pb-5">:</span>
 
               {/* Minutes */}
               <div className="flex flex-col items-center">
                 <button
                   onClick={() => setCustomMinutes((m) => (m >= 59 ? 0 : m + 1))}
-                  className="p-1.5 rounded-lg liquid-btn text-slate-300 hover:text-white"
+                  className="p-2 rounded-lg liquid-btn"
+                  aria-label="Increase minutes"
                 >
                   <Plus className="w-4 h-4" />
                 </button>
@@ -1836,24 +2003,27 @@ export default function ZenClockApp() {
                   max="59"
                   value={customMinutes}
                   onChange={(e) => setCustomMinutes(Math.max(0, Math.min(59, parseInt(e.target.value) || 0)))}
-                  className="text-3xl font-mono font-bold my-1 w-14 text-center bg-transparent text-white tabular"
+                  className="text-3xl font-mono font-bold my-1 w-14 text-center bg-transparent zc-text-primary tabular"
+                  aria-label="Custom minutes"
                 />
                 <button
                   onClick={() => setCustomMinutes((m) => (m <= 0 ? 59 : m - 1))}
-                  className="p-1.5 rounded-lg liquid-btn text-slate-300 hover:text-white"
+                  className="p-2 rounded-lg liquid-btn"
+                  aria-label="Decrease minutes"
                 >
                   <Minus className="w-4 h-4" />
                 </button>
-                <span className="text-[10px] font-semibold text-slate-400 uppercase mt-1">Mins</span>
+                <span className="text-[10px] font-semibold zc-text-muted uppercase mt-1">Mins</span>
               </div>
 
-              <span className="text-2xl font-mono font-bold text-slate-500 pb-5">:</span>
+              <span className="text-2xl font-mono font-bold zc-text-faint pb-5">:</span>
 
               {/* Seconds */}
               <div className="flex flex-col items-center">
                 <button
                   onClick={() => setCustomSeconds((s) => (s >= 59 ? 0 : s + 1))}
-                  className="p-1.5 rounded-lg liquid-btn text-slate-300 hover:text-white"
+                  className="p-2 rounded-lg liquid-btn"
+                  aria-label="Increase seconds"
                 >
                   <Plus className="w-4 h-4" />
                 </button>
@@ -1863,28 +2033,30 @@ export default function ZenClockApp() {
                   max="59"
                   value={customSeconds}
                   onChange={(e) => setCustomSeconds(Math.max(0, Math.min(59, parseInt(e.target.value) || 0)))}
-                  className="text-3xl font-mono font-bold my-1 w-14 text-center bg-transparent text-white tabular"
+                  className="text-3xl font-mono font-bold my-1 w-14 text-center bg-transparent zc-text-primary tabular"
+                  aria-label="Custom seconds"
                 />
                 <button
                   onClick={() => setCustomSeconds((s) => (s <= 0 ? 59 : s - 1))}
-                  className="p-1.5 rounded-lg liquid-btn text-slate-300 hover:text-white"
+                  className="p-2 rounded-lg liquid-btn"
+                  aria-label="Decrease seconds"
                 >
                   <Minus className="w-4 h-4" />
                 </button>
-                <span className="text-[10px] font-semibold text-slate-400 uppercase mt-1">Secs</span>
+                <span className="text-[10px] font-semibold zc-text-muted uppercase mt-1">Secs</span>
               </div>
             </div>
 
-            <div className="flex items-center space-x-2 pt-2 border-t border-white/[0.08]">
+            <div className="flex items-center space-x-2 pt-3 border-t zc-divider">
               <button
                 onClick={() => setIsCustomPickerOpen(false)}
-                className="flex-1 py-2.5 rounded-xl text-xs font-medium text-slate-400 hover:text-white transition-colors"
+                className="flex-1 py-2.5 rounded-xl text-xs font-medium zc-pill"
               >
                 Cancel
               </button>
               <button
                 onClick={applyCustomDuration}
-                className="flex-1 py-2.5 rounded-xl text-xs font-semibold palette-glow-btn text-white transition-all shadow-md"
+                className="flex-1 py-2.5 rounded-xl text-xs font-semibold palette-glow-btn"
               >
                 Apply Duration
               </button>
@@ -1893,73 +2065,95 @@ export default function ZenClockApp() {
         </div>
       )}
 
-      {/* ───── SOUNDS & PREFERENCES MODAL (With Multi-Palette Switcher) ───── */}
+      {/* ───── SOUNDS & PREFERENCES MODAL ───── */}
       {isSettingsOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75 backdrop-blur-md">
-          <div className="w-full max-w-lg rounded-3xl bg-[#0d0f18] border border-white/20 p-6 shadow-2xl backdrop-blur-2xl flex flex-col max-h-[88vh]">
-            <div className="flex items-center justify-between pb-3 border-b border-white/[0.08] shrink-0">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 zc-modal-backdrop"
+          onClick={() => setIsSettingsOpen(false)}
+        >
+          <div
+            className="w-full max-w-lg rounded-3xl zc-modal p-5 sm:p-6 flex flex-col max-h-[88vh]"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between pb-3 border-b zc-divider shrink-0">
               <div className="flex items-center space-x-2">
-                <SlidersHorizontal className="w-4 h-4 text-slate-300" />
-                <h3 className="font-bold text-base text-white">Theme &amp; Preferences</h3>
+                <SlidersHorizontal className="w-4 h-4 zc-text-secondary" />
+                <h3 className="font-bold text-base zc-text-primary">Theme &amp; Preferences</h3>
               </div>
               <button
                 onClick={() => setIsSettingsOpen(false)}
-                className="p-1 rounded-full text-slate-400 hover:text-white transition-colors"
+                className="p-1.5 rounded-full zc-pill"
+                aria-label="Close settings modal"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <div className="flex-1 overflow-y-auto py-4 space-y-5">
+            <div className="flex-1 overflow-y-auto py-4 space-y-5 pr-1">
+              {/* Theme Switcher Row (Dark vs Light) */}
+              <div className="p-3.5 rounded-2xl zc-inset flex items-center justify-between">
+                <div>
+                  <div className="text-xs font-semibold zc-text-primary">Appearance Mode</div>
+                  <div className="text-[10px] zc-text-muted">Full adaptive glass, charts &amp; contrast</div>
+                </div>
+                <div className="flex items-center space-x-1 p-1 rounded-xl zc-pill">
+                  <button
+                    onClick={() => setTheme('dark')}
+                    className={cn(
+                      'px-3 py-1 rounded-lg text-xs font-semibold flex items-center space-x-1 transition-all',
+                      theme === 'dark' ? 'zc-pill-active' : 'zc-text-muted'
+                    )}
+                  >
+                    <Moon className="w-3 h-3" />
+                    <span>Dark</span>
+                  </button>
+                  <button
+                    onClick={() => setTheme('light')}
+                    className={cn(
+                      'px-3 py-1 rounded-lg text-xs font-semibold flex items-center space-x-1 transition-all',
+                      theme === 'light' ? 'zc-pill-active' : 'zc-text-muted'
+                    )}
+                  >
+                    <Sun className="w-3 h-3" />
+                    <span>Light</span>
+                  </button>
+                </div>
+              </div>
+
               {/* Section 1: 6 Coordinated Color Palettes */}
               <div className="space-y-2">
-                <div className="flex items-center justify-between text-xs font-semibold text-slate-200">
+                <div className="flex items-center justify-between text-xs font-semibold zc-text-secondary">
                   <span className="flex items-center space-x-1.5">
-                    <Palette className="w-3.5 h-3.5 text-slate-300" />
+                    <Palette className="w-3.5 h-3.5" />
                     <span>Color Palette (6 Themes)</span>
                   </span>
-                  <span className="text-[10px] text-slate-400 font-mono">Neutral Foundations</span>
+                  <span className="text-[10px] zc-text-muted font-mono">
+                    {theme === 'light' ? 'Daylight Tokens' : 'Dark Tokens'}
+                  </span>
                 </div>
                 <div className="grid grid-cols-2 gap-2">
                   {PALETTE_LIST.map((p) => {
                     const isCurrent = palette === p.id;
+                    const sw = theme === 'light' ? p.lightSwatches : p.swatches;
                     return (
                       <button
                         key={p.id}
                         onClick={() => changePalette(p.id)}
                         className={cn(
                           'p-3 rounded-2xl text-left transition-all border flex flex-col justify-between space-y-2',
-                          isCurrent
-                            ? 'bg-white/[0.14] border-white/40 shadow-sm'
-                            : 'liquid-btn border-white/[0.06] hover:bg-white/[0.06]'
+                          isCurrent ? 'zc-pill-active' : 'zc-inset hover:border-[var(--glass-card-hover)]'
                         )}
                       >
                         <div className="flex items-center justify-between w-full">
-                          <span className="text-xs font-bold text-white">{p.name}</span>
-                          {isCurrent && <Check className="w-3.5 h-3.5 text-white" />}
+                          <span className="text-xs font-bold zc-text-primary">{p.name}</span>
+                          {isCurrent && <Check className="w-3.5 h-3.5 zc-text-primary" />}
                         </div>
-                        <span className="text-[10px] text-slate-400 line-clamp-1">{p.subtitle}</span>
+                        <span className="text-[10px] zc-text-muted line-clamp-1">{p.subtitle}</span>
                         <div className="flex items-center space-x-1.5 pt-0.5">
-                          <span
-                            className="w-3.5 h-3.5 rounded-full border border-white/20"
-                            style={{ backgroundColor: p.swatches.bg }}
-                            title="Background"
-                          />
-                          <span
-                            className="w-3.5 h-3.5 rounded-full border border-white/20"
-                            style={{ backgroundColor: p.swatches.card }}
-                            title="Panel Glass"
-                          />
-                          <span
-                            className="w-3.5 h-3.5 rounded-full border border-white/20"
-                            style={{ backgroundColor: p.swatches.border }}
-                            title="Border"
-                          />
-                          <span
-                            className="w-3.5 h-3.5 rounded-full border border-white/20"
-                            style={{ backgroundColor: p.swatches.accent }}
-                            title="Accent"
-                          />
+                          <span className="w-3.5 h-3.5 rounded-full border zc-divider" style={{ backgroundColor: sw.bg }} />
+                          <span className="w-3.5 h-3.5 rounded-full border zc-divider" style={{ backgroundColor: sw.card }} />
+                          <span className="w-3.5 h-3.5 rounded-full border zc-divider" style={{ backgroundColor: sw.border }} />
+                          <span className="w-3.5 h-3.5 rounded-full border zc-divider" style={{ backgroundColor: sw.accent }} />
                         </div>
                       </button>
                     );
@@ -1967,11 +2161,11 @@ export default function ZenClockApp() {
                 </div>
               </div>
 
-              {/* Section 2: Volume Slider */}
-              <div className="p-3.5 rounded-2xl liquid-btn space-y-2">
-                <div className="flex items-center justify-between text-xs font-semibold text-slate-200">
+              {/* Section 2: Master Volume */}
+              <div className="p-3.5 rounded-2xl zc-inset space-y-2">
+                <div className="flex items-center justify-between text-xs font-semibold zc-text-primary">
                   <span>Master Volume</span>
-                  <span className="font-mono text-slate-300">{Math.round(volume * 100)}%</span>
+                  <span className="font-mono zc-text-secondary tabular">{Math.round(volume * 100)}%</span>
                 </div>
                 <input
                   type="range"
@@ -1979,34 +2173,24 @@ export default function ZenClockApp() {
                   max="1"
                   step="0.01"
                   value={volume}
-                  onChange={(e) => {
-                    const v = parseFloat(e.target.value);
-                    setVolume(v);
-                    updateVolume(v, isMuted);
-                  }}
-                  onInput={(e) => {
-                    const v = parseFloat((e.target as HTMLInputElement).value);
-                    setVolume(v);
-                    updateVolume(v, isMuted);
-                    playVolumeFeedbackChirp();
-                  }}
-                  className="w-full h-1.5 bg-slate-800 rounded-lg appearance-none cursor-pointer accent-slate-200"
+                  aria-label="Settings Master Volume"
+                  onChange={(e) => handleVolumeChange(parseFloat(e.target.value), false)}
+                  onInput={(e) => handleVolumeChange(parseFloat((e.target as HTMLInputElement).value), true)}
+                  className="w-full zc-range"
                 />
               </div>
 
               {/* Section 3: 3D Visual Effects Toggle */}
-              <div className="p-3.5 rounded-2xl liquid-btn flex items-center justify-between">
+              <div className="p-3.5 rounded-2xl zc-inset flex items-center justify-between">
                 <div>
-                  <div className="text-xs font-semibold text-white">Three.js 3D Background</div>
-                  <div className="text-[10px] text-slate-400">Animated particles, orbital rings &amp; geometry</div>
+                  <div className="text-xs font-semibold zc-text-primary">Three.js 3D Background</div>
+                  <div className="text-[10px] zc-text-muted">Animated particles, orbital rings &amp; geometry</div>
                 </div>
                 <button
                   onClick={() => setEnable3D((e) => !e)}
                   className={cn(
                     'px-3 py-1 rounded-xl text-xs font-semibold transition-all',
-                    enable3D
-                      ? 'bg-white/[0.16] text-white border border-white/30'
-                      : 'bg-white/[0.04] text-slate-400 border border-white/10'
+                    enable3D ? 'zc-pill-active' : 'zc-pill'
                   )}
                 >
                   {enable3D ? 'Enabled' : 'Disabled'}
@@ -2015,7 +2199,7 @@ export default function ZenClockApp() {
 
               {/* Section 4: 12 Alarm Sounds */}
               <div className="space-y-1.5">
-                <span className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider block mb-1">
+                <span className="text-[11px] font-semibold zc-text-muted uppercase tracking-wider block mb-1">
                   Alarm Sounds ({SOUND_DEFINITIONS.length})
                 </span>
                 {SOUND_DEFINITIONS.map((sound) => {
@@ -2029,26 +2213,20 @@ export default function ZenClockApp() {
                       onClick={() => setSelectedSound(sound.id)}
                       className={cn(
                         'flex items-center justify-between p-2.5 rounded-xl border transition-all cursor-pointer',
-                        isSelected
-                          ? 'bg-white/[0.14] border-white/40 text-white shadow-sm'
-                          : 'liquid-btn border-white/[0.06] text-slate-300 hover:border-white/20'
+                        isSelected ? 'zc-pill-active' : 'zc-inset hover:border-[var(--glass-card-hover)]'
                       )}
                     >
                       <div className="flex-1 min-w-0 pr-2">
                         <div className="flex items-center space-x-1.5">
-                          <span className="text-xs font-bold truncate text-white">{sound.name}</span>
+                          <span className="text-xs font-bold truncate zc-text-primary">{sound.name}</span>
                           {isCustom && (
-                            <span className="text-[9px] font-mono px-1.5 py-0.2 rounded bg-white/[0.08] text-slate-300 border border-white/10">
-                              Imported
-                            </span>
+                            <span className="text-[9px] font-mono px-1.5 py-0.5 rounded zc-badge">Imported</span>
                           )}
                           {isSelected && (
-                            <span className="text-[9px] font-mono px-1.5 py-0.2 rounded bg-white/[0.16] text-white">
-                              Active
-                            </span>
+                            <span className="text-[9px] font-mono px-1.5 py-0.5 rounded zc-pill-active">Active</span>
                           )}
                         </div>
-                        <p className="text-[10px] text-slate-400 truncate mt-0.5">{sound.description}</p>
+                        <p className="text-[10px] zc-text-muted truncate mt-0.5">{sound.description}</p>
                       </div>
 
                       <button
@@ -2059,8 +2237,8 @@ export default function ZenClockApp() {
                         className={cn(
                           'px-2.5 py-1 text-xs font-medium rounded-lg transition-all shrink-0',
                           isPreviewing
-                            ? 'bg-rose-500/30 text-rose-300 border border-rose-500/40'
-                            : 'liquid-btn text-slate-300 hover:text-white'
+                            ? 'bg-rose-500/20 text-rose-500 border border-rose-500/40'
+                            : 'zc-pill'
                         )}
                       >
                         {isPreviewing ? 'Stop' : 'Preview'}
@@ -2071,10 +2249,10 @@ export default function ZenClockApp() {
               </div>
             </div>
 
-            <div className="pt-3 border-t border-white/[0.08] flex justify-end shrink-0">
+            <div className="pt-3 border-t zc-divider flex justify-end shrink-0">
               <button
                 onClick={() => setIsSettingsOpen(false)}
-                className="py-2 px-5 rounded-xl palette-glow-btn text-white font-semibold text-xs transition-all"
+                className="py-2 px-5 rounded-xl palette-glow-btn font-semibold text-xs transition-all"
               >
                 Done
               </button>

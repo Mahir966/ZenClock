@@ -60,15 +60,16 @@ Built entirely client-side with zero backend dependencies, **ZenClock** delivers
   <img src="assets/features-overview.svg" alt="ZenClock Features Overview" width="100%" />
 </p>
 
-ZenClock is structured into four cohesive, concurrently active modules:
+ZenClock is structured into cohesive, concurrently active modules:
 
 | Module | Core Capabilities | Highlights |
 | :--- | :--- | :--- |
-| **⏳ Master Focus Suite** | Custom countdown, Pomodoro (25m), Deep Work (50m), Short Break (5m), Long Break (15m) | 4 switchable layouts (Zen, Studio, Cyber, Spatial), 6 quick add presets, 4-stage cycle dots |
-| **💡 Motivational Engine** | 50 curated quotes from timeless philosophers, scientists, and stoics | Auto-rotates every 60 seconds with smooth cross-fade animation or manual skip |
+| **⏳ Master Focus Suite** | Custom countdown, Pomodoro (25m), Deep Work (50m), Short Break (5m), Long Break (15m) | 4 switchable layouts (Zen, Studio, Cyber, Spatial), 7 quick add presets, 4-stage cycle dots |
+| **🐠 Pixel Aquarium & Wisdom Feed** | Interactive Three.js pixel aquarium by default with flip toggle to 100 book-inspired wisdom entries | Autonomous wandering fish, click/tap-to-feed ripples, optional water audio, prev/next/random/60s wisdom controls |
+| **📊 Real Focus Analytics** | Tracks genuinely completed focus sessions, daily/7-day totals, streaks, and session history | Zero fabricated data, clean empty state for new users, `localStorage` persistence (`zenclock_analytics_v1`) |
 | **🕰️ Live Observatory** | Synchronized analog timepiece with continuous SVG clockface | Smooth continuous sweep second hand, 12H/24H toggle, date window, IANA timezone |
 | **⏱️ Chronograph & Laps** | Millisecond-precision split stopwatch | Infinite lap list, fastest (green) / slowest (red) split tagging, 1-click clipboard copy |
-| **🌦️ Environmental HUD** | Real-time weather and cultural calendar tracking | IP-based client geolocation (no API keys required), WMO weather code symbols, dual calendars |
+| **🌦️ Environmental HUD** | Real-time weather and cultural calendar tracking | IP-based client geolocation with 3-tier fallback + click-to-refresh (`°C`), WMO icons, dual calendars |
 
 ---
 
@@ -189,14 +190,21 @@ ZenClock/
 │   └── sounds/                 # 12 locally stored alarm files
 ├── src/
 │   ├── app/
-│   │   ├── globals.css         # Liquid Glass CSS & animations
+│   │   ├── globals.css         # Liquid Glass CSS, design tokens & animations
 │   │   ├── layout.tsx          # Root HTML metadata
 │   │   └── page.tsx            # Full Next.js single-page application
+│   ├── components/
+│   │   ├── DigitalAquarium.tsx # Interactive Three.js pixel aquarium with feeding physics
+│   │   ├── FocusAnalyticsCard.tsx # Real telemetry charts & session history modal
+│   │   └── WisdomAquariumCard.tsx # Aquarium / 100-entry Wisdom Feed flip card
 │   └── lib/
-│       ├── audio.ts            # Web Audio + HTML5 audio engine
-│       ├── constants.ts        # Presets, 12 sounds, 50 quotes
+│       ├── analytics.ts        # LocalStorage session persistence & telemetry computation
+│       ├── audio.ts            # Web Audio + HTML5 audio engine + ambient water audio
+│       ├── constants.ts        # Presets, design styles, and 12 sound definitions
+│       ├── palettes.ts         # 6 Dark + Light neutral palettes & Three.js configs
 │       ├── types.ts            # TypeScript interfaces
-│       └── utils.ts            # Bangla/Hijri algorithms & formatters
+│       ├── utils.ts            # Bangla/Hijri algorithms & formatters
+│       └── wisdom.ts           # 100 original book-inspired wisdom entries
 ├── index.html                  # 100% standalone offline single-file app
 ├── LICENSE                     # MIT Open Source License
 ├── next.config.mjs             # Next.js static export configuration

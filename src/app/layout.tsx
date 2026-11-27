@@ -4,18 +4,18 @@ import './globals.css';
 export const viewport: Viewport = {
   width: 'device-width',
   initialScale: 1,
-  maximumScale: 1,
   themeColor: [
-    { media: '(prefers-color-scheme: light)', color: '#f8fafc' },
-    { media: '(prefers-color-scheme: dark)', color: '#090d16' },
+    { media: '(prefers-color-scheme: light)', color: '#eef1f6' },
+    { media: '(prefers-color-scheme: dark)', color: '#060709' },
   ],
 };
 
 export const metadata: Metadata = {
-  title: 'ZenClock — Modern Timer, Stopwatch & Study Suite',
-  description: 'A premium, modern, distraction-free timer, pomodoro study suite, stopwatch, and live analog clock web application with customizable layouts and 3D visual elements.',
-  keywords: ['timer', 'pomodoro', 'stopwatch', 'study timer', 'analog clock', 'zen clock', 'alarm', 'minimalist'],
-  authors: [{ name: 'ZenClock' }],
+  title: 'ZenClock — Interactive Focus Aquarium, Timer & Observatory',
+  description:
+    'Production-grade focus suite engineered with Liquid Glass design, Three.js interactive aquarium, real focus analytics, 100 book-inspired wisdom entries, analog clock, and IP-based weather.',
+  keywords: ['timer', 'pomodoro', 'stopwatch', 'focus analytics', 'aquarium', 'analog clock', 'zenclock'],
+  authors: [{ name: 'Mahir Ahmed', url: 'https://mahir966.github.io/ME/' }],
 };
 
 export default function RootLayout({
@@ -24,8 +24,8 @@ export default function RootLayout({
   children: React.ReactNode;
 }) {
   return (
-    <html lang="en" suppressHydrationWarning>
-      <body className="min-h-screen selection:bg-blue-500 selection:text-white">
+    <html lang="en" className="dark" data-palette="midnight" suppressHydrationWarning>
+      <body className="min-h-screen antialiased selection:bg-slate-500/30">
         {children}
       </body>
     </html>
